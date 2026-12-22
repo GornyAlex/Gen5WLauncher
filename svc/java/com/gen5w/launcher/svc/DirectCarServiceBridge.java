@@ -1,6 +1,8 @@
 package com.gen5w.launcher.svc;
 
 import android.os.Binder;
+import com.gen5w.launcher.ipc.UserMute;
+import com.gen5w.launcher.ipc.HybridEconomy;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -299,7 +301,7 @@ final class DirectCarServiceBridge {
             out.put("audio.volume", String.valueOf(vol));
         }
         Integer muted = callIntNoArg(SVC_AUDIO, IFACE_AUDIO, "getUserMuteState", false);
-        if (muted != null) {
+        if (muted != null && (muted == 0 || muted == 1)) {
             out.put("audio.muted", muted != 0 ? "1" : "0");
         }
         String regSvc = resolveRegulationServiceName();
@@ -312,6 +314,10 @@ final class DirectCarServiceBridge {
         out.put("conditioning.state", conditioningState);
     }
 
+    private HybridEconomy economy;
+    private final HybridEconomy.Reader economyReader = new HybridEconomy.Reader() {
+        public Integer read(int tag) { return getHevStatusRaw(tag); }
+    };
     void pollExtended(Map<String, String> out) {
         pollExtended(out, Collections.<String>emptySet());
     }
@@ -395,6 +401,12 @@ final class DirectCarServiceBridge {
         }
         if (clusterPackTempMinC >= -40 && clusterPackTempMinC <= 60) {
             out.put("hv.battery_temp_min", String.valueOf(clusterPackTempMinC));
+        }
+
+        if (demandKeys != null && (demandKeys.contains(HybridEconomy.AVG)
+                || demandKeys.contains(HybridEconomy.NOW))) {
+            if (economy == null) economy = new HybridEconomy(HybridEconomy.discover());
+            economy.sample(economyReader, out, nowMs);
         }
 
         // Live Tire Pressure (PSI from CAN-FD 0x03A1 + status flags from HSCAN)
@@ -1277,11 +1289,34 @@ final class DirectCarServiceBridge {
             boolean ok = callVolumeSet(curStream, target);
             return new CommandReply(ok, ok ? ("Volume -> " + target) : "MicomAudioService unavailable");
         }
+        if ("radio_user_mute".equals(cmd)) {
+            IBinder binder=getBinder(SVC_AUDIO);
+            if(binder==null)return new CommandReply(false,UserMute.NO_API+"no service");
+            try {
+                ClassLoader loader=getInterfaceLoader(false);
+                Class<?> api=Class.forName(IFACE_AUDIO,false,loader);
+                Object audio=Class.forName(IFACE_AUDIO+"$Stub",false,loader)
+                        .getMethod("asInterface",IBinder.class).invoke(null,binder);
+                if(audio==null)return new CommandReply(false,UserMute.NO_API+"no proxy");
+                UserMute.Result result=UserMute.toggle(api,audio);
+                return new CommandReply(result.ok,result.text);
+            } catch(ClassNotFoundException | NoSuchMethodException absent){
+                return new CommandReply(false,UserMute.NO_API+"no interface");
+            } catch(Exception | LinkageError e){
+                return new CommandReply(false,"Mute "+e.getClass().getSimpleName());
+            }
+        }
         if ("volume_mute_toggle".equals(cmd)) {
-            Integer m = callIntNoArg(SVC_AUDIO, IFACE_AUDIO, "getUserMuteState", false);
-            boolean muted = (m != null) ? (m != 0) : "1".equals(snap.get("audio.muted"));
-            boolean ok = callVoidNoArg(SVC_AUDIO, IFACE_AUDIO, muted ? "unMuteAV" : "muteAV");
-            return new CommandReply(ok, ok ? (muted ? "Audio Unmuted" : "Audio Muted") : "MicomAudioService unavailable");
+            // B3 read user mute but changed a different AV mute latch. Use a single
+            // native volume-mute key, never the raw AV mute operation.
+            boolean sent=injectSystemMediaKey(android.view.KeyEvent.KEYCODE_VOLUME_MUTE);
+            return new CommandReply(sent, sent ? "" : "Volume mute key unavailable");
+        }
+        if ("restore_radio_audio".equals(cmd)) {
+            // Explicit user action only. Never toggle or change the volume during recovery.
+            String method = resolveTx(IFACE_AUDIO,"unMuteAV",false)!=null ? "unMuteAV" : "unmuteAV";
+            boolean sent=callVoidNoArg(SVC_AUDIO,IFACE_AUDIO,method);
+            return new CommandReply(sent, sent ? "AV unmute request sent" : "AV unmute unavailable");
         }
         if ("media_play_pause".equals(cmd) || "media_next".equals(cmd) || "media_prev".equals(cmd)
                 || "media_previous".equals(cmd) || "media_play".equals(cmd) || "media_pause".equals(cmd)) {

@@ -150,6 +150,11 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
 
         telemetry.setListener(this);
         nowPlaying = new NowPlayingController(this);
+        nowPlaying.setMuteFeedback((ok,message)->{
+            if(isFinishing() || isDestroyed())return;
+            telemetry.requestImmediateRefresh();
+            if(!ok)Toast.makeText(this,"Check radio volume • See SXM Info",Toast.LENGTH_SHORT).show();
+        });
         nowPlaying.setListener(new NowPlayingController.Listener() {
             @Override
             public void onNowPlayingUpdated(NowPlayingNormalizer.State state, android.graphics.Bitmap albumArt) {
@@ -166,6 +171,8 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if(bindings!=null && intent!=null && Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_HOME))
+            bindings.closeSetup();
         closeOverlays();
         pollSwitcher("STATUS");
     }
@@ -261,6 +268,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         if (closeOverlays()) {
             return;
         }
+        if(bindings!=null && bindings.closeSetup())return;
         // Intentionally swallow Back at root HOME level just like stock Launcher.
     }
 
@@ -370,12 +378,34 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         }
     }
 
+    private void confirmAudioRestore(){
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Restore radio audio?")
+            .setMessage("Lower the volume first. Use only if the radio stayed silent after mute. This sends one AV unmute request.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Restore audio",(dialog,which)->{
+                SwitcherClient.sendCarCommandAsync("restore_radio_audio","",(ok,message)->{
+                    if(isFinishing() || isDestroyed())return;
+                    Toast.makeText(this,message==null || message.isEmpty() ? (ok?"Request sent":"Unavailable") : message,Toast.LENGTH_SHORT).show();
+                    if(nowPlaying!=null)nowPlaying.requestWidgetUpdate();
+                    telemetry.requestImmediateRefresh();
+                });
+            }).show();
+    }
+
     private void handleWidgetAction(View view, ActionSpec action) {
         soundPlayer.playClick(view);
         if (action == null) {
             return;
         }
         String t = action.type;
+        if ("sxm_info".equals(t)){
+            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.1")
+                .setMessage(nowPlaying==null?"Player inactive":nowPlaying.satelliteDiagnostics())
+                .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
+                .setPositiveButton("OK",null).show();
+            return;
+        }
         if ("open_car_controls".equals(t)
                 || ("preset".equals(t) && "car_controls_popup".equalsIgnoreCase(action.cmd))) {
             openCarControlOverlay();
@@ -454,6 +484,12 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     }
 
     private boolean handleWidgetLongAction(View sourceView, ActionSpec action) {
+        if(action!=null && "media_play_pause".equals(action.cmd) && nowPlaying!=null){
+            String source=nowPlaying.getState().sourceId;
+            if(!"radio".equals(source) && !"sxm".equals(source))return false;
+            confirmAudioRestore();
+            return true;
+        }
         if (action == null || !"launch_search".equals(action.type)) {
             return false;
         }
