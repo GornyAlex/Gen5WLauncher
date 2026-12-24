@@ -52,6 +52,35 @@ public class SourceSwitchTest {
     }
     void run() throws Exception {
         try {
+            String ns=NatureArtwork.ACTION;
+            for(String[] pair:new String[][]{
+                {"Lively Forest","forest"},{"On a Sailing Ship","ship"},{"City at Dawn","city"},
+                {"Harbingers of Spring","spring"},{"A Summer Night’s Rest","summer"},
+                {"Autumn Sentiments","autumn"},{"Warmth in Winter","winter"},
+                {"Experience the Universe","space"}}) {
+                String path="res/drawable-hdpi/split_nature_bg_"+pair[1]+".png";
+                if (!NatureIndex.candidate(1,path) || !NatureIndex.matches(1,path,NatureIndex.key(pair[0])))
+                    throw new AssertionError(path);
+            }
+            if(NatureIndex.candidate(1,"res/drawable/nav_btn.png") ||
+                NatureIndex.matches(0,"res/drawable/album_04.png","autumnsentiments") ||
+                NatureIndex.matches(0,"assets/sea_wave.jpg","onasailingship") ||
+                NatureIndex.matches(0,"assets/snow.png","warmthinwinter")) throw new AssertionError("guess");
+            send(ns,"title","forest","artwork_raw_image",new byte[]{99,77});
+            awaitDecodes(); Handler.flush(); expect("nature_sound",99);
+            send(ns,"playstate",0,"artwork_uri","NULL"); expect("nature_sound",99);
+            send(ns,"title","autumn_sentiments"); expect("nature_sound",0);
+            awaitDecodes(); Handler.flush(); expect("nature_sound",0);
+            android.os.Bundle nested=new android.os.Bundle();
+            nested.put("preview",new byte[]{74,75});
+            send(ns,"details",nested); awaitDecodes(); Handler.flush(); expect("nature_sound",74);
+            send(ns,"title","city_at_dawn","cover",new byte[]{76,76}); awaitDecodes();
+            send(ns,"title","warmth_in_winter","cover",new byte[]{78,78}); awaitDecodes();
+            Handler.flush(); expect("nature_sound",78);
+            send(ns,"title","___","playstate",1); expect("nature_sound",78);
+            send(ns,"title","spring","cover",new byte[]{80,80}); awaitDecodes();
+            send(FM,"frq_total",93.7f); Handler.flush(); expect("radio",0);
+            System.out.println("B5.2 nature: 8 title mappings, indirect payload, metadata, no match, rapid switch and FM OK");
             send(AA,"artwork_raw_image",new byte[]{45,45});
             awaitDecodes(); Handler.flush(); expect("android_auto",45);
             send(AA,"artwork_raw_image",new byte[]{65,65}); awaitDecodes();

@@ -26,3 +26,15 @@ test ! -d "$b/classes/com/hkmc"
 compile -cp "$b/classes" -d "$b/host" tests/FuelTest.java
 java -ea -cp "$b/host:$b/classes" FuelTest
 bash simulation/run.sh "$b"
+
+# Optional integration checks against an existing Sonata theme ZIP.
+if (( $# )); then
+    find tests/host/stubs tests/nature -name '*.java' > "$b/fixture.list"
+    cpHost="$b/host:$b/test:$b/classes:$ANDROID_JAR"
+    compile -cp "$cpHost" -d "$b/host" @"$b/fixture.list" tests/QuietPageTest.java
+    for theme in "$@"; do
+        target=$(mktemp -d "$b/theme.XXXXXX")
+        java -ea -cp "$cpHost" com.gen5w.launcher.QuietPageTest "$theme" "$target"
+        java -ea -Djava.awt.headless=true -cp "$cpHost" com.gen5w.launcher.media.NatureZipTest "$theme"
+    done
+fi

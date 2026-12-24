@@ -92,7 +92,7 @@ public final class NowPlayingController {
     private int lastArtworkHash = 0;
     private int lastArtworkLen = 0;
     private String lastArtworkUri = "";
-    private int artworkDecodeSeq = 0;
+    private volatile int artworkDecodeSeq = 0;
 
     private Object btAvrcpProxy = null;
     private boolean btAvrcpRequested = false;
@@ -167,6 +167,7 @@ public final class NowPlayingController {
 
     public NowPlayingController(Context context) {
         this.appContext = context.getApplicationContext();
+        natureArt = new NatureArtwork(appContext);
         radioArtwork = new RadioArtwork(appContext, new RadioArtwork.Output() {
             @Override public void display(Bitmap bitmap, String key, String origin) {
                 if (bitmap == null) return;
@@ -285,11 +286,16 @@ public final class NowPlayingController {
             return;
         }
         Map<String, Object> extrasMap = extractBundleMap(intent.getExtras());
+        if (NatureArtwork.ACTION.equals(action) && extrasMap!=null && extrasMap.containsKey("title")) {
+            String name=String.valueOf(extrasMap.get("title")).replace('_',' ').trim();
+            if (name.isEmpty() || "null".equalsIgnoreCase(name)) extrasMap.remove("title");
+        }
         NowPlayingNormalizer.State next = NowPlayingNormalizer.applyBroadcast(
                 currentState, action, extrasMap, SystemClock.elapsedRealtime());
         boolean sourceChanged = !currentState.sourceId.equals(next.sourceId)
                 || !currentState.sourceLabel.equals(next.sourceLabel);
         if (sourceChanged) {
+            if ("nature_sound".equals(currentState.sourceId)) clearNature();
             muteEpoch++;
             RadioAudio.forget();
             radioArtwork.stop();
@@ -303,6 +309,10 @@ public final class NowPlayingController {
             ensureRemoteSlotBound(remoteSlots.get(next.sourceId));
         }
 
+        if ("nature_sound".equals(next.sourceId)) {
+            updateNature(action,extrasMap);
+            return;
+        }
         boolean sxm = "sxm".equals(next.sourceId);
         if (sxm || ("radio".equals(next.sourceId) && "FM Radio".equals(next.sourceLabel))) {
             if ("com.hkmc.radio.widgetupdate".equals(action) || "com.hkmc.sxmradio.widgetupdate".equals(action)) {
@@ -318,6 +328,93 @@ public final class NowPlayingController {
         } else {
             notifyListener();
         }
+    }
+
+    private final NatureArtwork natureArt;
+    private String natureTitle="", natureStatus="", natureFields="";
+    private final Map<String,Object> natureData=new LinkedHashMap<>();
+    private int natureEpoch;
+
+    private void clearNature() {
+        natureEpoch++;
+        natureTitle=natureStatus=natureFields="";
+        natureData.clear();
+    }
+    private void updateNature(String action,Map<String,Object> data) {
+        boolean changed=!natureTitle.equals(currentState.title);
+        if (changed) {
+            clearNature();
+            resetArtwork();
+            natureTitle=currentState.title;
+        }
+        boolean added=false;
+        if (NatureArtwork.ACTION.equals(action) && data!=null) {
+            StringBuilder keys=new StringBuilder();
+            for (Map.Entry<String,Object> entry:data.entrySet()) {
+                String k=entry.getKey();
+                Object v=entry.getValue();
+                if (k==null || k.length()>96) continue;
+                if (keys.length()<130) keys.append(k).append(" ");
+                if (!NatureArtwork.payload(k,v) || natureData.size()>=16 && !natureData.containsKey(k)) continue;
+                Object old=natureData.get(k);
+                if (v instanceof byte[] && old instanceof byte[] && Arrays.equals((byte[])old,(byte[])v)) continue;
+                if (!v.equals(old)) {
+                    natureData.put(k,v);
+                    added=true;
+                }
+            }
+            if (changed || added || natureFields.isEmpty()) natureFields=keys.toString();
+        }
+        currentState=currentState.copy();
+        currentState.artworkUri="";
+        currentState.artworkRawBytes=null;
+        currentState.hasArtwork=currentAlbumArt!=null;
+        if (changed || added) loadNature();
+        notifyListener();
+    }
+    private void loadNature() {
+        if (released) return;
+        final int seq=++artworkDecodeSeq;
+        final String scene=NatureIndex.key(natureTitle);
+        final Map<String,Object> fields=new LinkedHashMap<>(natureData);
+        natureStatus="Reading OEM artwork…";
+        artDecodeExecutor.execute(()->{
+            if(released || seq!=artworkDecodeSeq) return;
+            NatureArtwork.Result loaded;
+            try { loaded=natureArt.load(scene,fields); }
+            catch (Exception | LinkageError | OutOfMemoryError failure) {
+                loaded=new NatureArtwork.Result(null,"Unavailable • "+failure.getClass().getSimpleName());
+            }
+            final NatureArtwork.Result result=loaded;
+            mainHandler.post(()->{
+                if(released || seq!=artworkDecodeSeq || !"nature_sound".equals(currentState.sourceId)) return;
+                natureStatus=result.source;
+                if(result.image!=null) currentAlbumArt=result.image;
+                currentState=currentState.copy();
+                currentState.hasArtwork=currentAlbumArt!=null;
+                notifyListener();
+            });
+        });
+    }
+    public boolean showNatureInfo(android.app.Activity activity) {
+        if (released || !"nature_sound".equals(currentState.sourceId)) return false;
+        final int epoch=natureEpoch;
+        final String scene=NatureIndex.key(natureTitle);
+        new NaturePicker(activity,natureArt,artDecodeExecutor,natureTitle,natureStatus+"\n"+natureFields,
+                !scene.isEmpty() && !scene.equals("soundsofnature"),new NaturePicker.Selection() {
+            public boolean current() { return !released && natureEpoch==epoch; }
+            public void select(NatureArtwork.Cover item) {
+                if(!current()) return;
+                try { natureArt.save(scene,item); }
+                catch (RuntimeException unavailable) { natureStatus="Cannot save selection"; return; }
+                resetArtwork();
+                currentState=currentState.copy();
+                currentState.hasArtwork=false;
+                notifyListener();
+                loadNature();
+            }
+        }).show();
+        return true;
     }
 
     private static Map<String, Object> extractBundleMap(Bundle extras) {

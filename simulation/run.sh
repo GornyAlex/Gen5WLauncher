@@ -9,3 +9,4 @@ java -cp "$b/test:$b/classes:$ANDROID_JAR" com.gen5w.launcher.media.SourceSwitch
 java -cp "$b/test:$b/classes" UserMuteTest
 java -cp "$b/test:$b/classes:$ANDROID_JAR" com.gen5w.launcher.media.MediaRemoteTest
 java -ea -cp "$b/test:$b/classes" RadioLevelTest
+java -ea -cp "$b/test:$b/classes" QuietTest

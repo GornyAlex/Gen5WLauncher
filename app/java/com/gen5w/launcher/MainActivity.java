@@ -197,6 +197,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     @Override
     protected void onPause() {
         resumed = false;
+        quietEpoch++; quietReadPending=true;
         mainHandler.removeCallbacks(periodicTicker);
         syncHomeAnimationsAndOverlayState();
         telemetry.stop();
@@ -257,6 +258,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         if (carControlDialog != null && carControlDialog.getVisibility() == View.VISIBLE) {
             keys.addAll(Arrays.asList(CarControlOverlayDialog.REQUIRED_HMG_KEYS));
         }
+        keys.remove(QuietTile.STATUS);
         telemetry.setExtraKeys(keys);
     }
 
@@ -274,6 +276,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
 
     private TelemetryModel.Snapshot effectiveTelemetrySnapshot(TelemetryModel.Snapshot base) {
         TelemetryModel.Snapshot snap = base == null ? TelemetryModel.Snapshot.EMPTY : base;
+        if(quietTile) snap=snap.withOverlay(java.util.Collections.singletonMap(QuietTile.STATUS,quietLabel));
         return nowPlaying != null ? snap.withOverlay(nowPlaying.buildTelemetryOverlay()) : snap;
     }
 
@@ -283,6 +286,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
             String pKey = snapshot.getRaw("profile.key");
             String pName = snapshot.getRaw("profile.name");
             if (DriverProfileNormalizer.isValidProfileKey(pKey) && !pKey.equals(lastObservedProfileKey)) {
+                quietEpoch++; quietLabel="OFF"; quietInfo=""; quietReadPending=true;
                 lastObservedProfileKey = pKey;
                 if (ThemePackManager.applyProfileThemeIfNeeded(this, pKey, pName)) {
                     String displayProfile = DriverProfileNormalizer.cleanName(pName);
@@ -293,6 +297,18 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                     return;
                 }
             }
+        }
+        if (snapshot!=null && snapshot.connected && quietTile && resumed && quietReadPending
+                && DriverProfileNormalizer.isValidProfileKey(snapshot.getRaw("profile.key")) && !faderBusy.get()) {
+            quietReadPending=false;
+            final int ticket=quietEpoch;
+            new Thread(()->{
+                final String state=com.gen5w.launcher.ipc.RadioAudio.quietStatus();
+                mainHandler.post(()->{
+                    if (ticket==quietEpoch && resumed && quietTile && !isFinishing() && !isDestroyed())
+                        showQuietLabel(state);
+                });
+            },"sonata-quiet-status").start();
         }
         TelemetryModel.Snapshot eff = effectiveTelemetrySnapshot(snapshot);
         if (bindings != null) {
@@ -310,6 +326,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         loadedPackChangeSeq = ThemePackManager.getPackChangeSeq(this);
         String sourceMode = prefs.getString(ThemePackLoader.PACK_PREF_SOURCE, "auto");
         currentPack = ThemePackLoader.load(this, sourceMode);
+        quietTile = QuietTile.install(currentPack);
         assets = new AssetResolver(this, currentPack.baseDir);
         syncTelemetryExtraKeys();
         String bgOverride = prefs.getString(PREF_BG_OVERRIDE, "");
@@ -393,15 +410,68 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
             }).show();
     }
 
+    private static final java.util.concurrent.atomic.AtomicBoolean faderBusy=new java.util.concurrent.atomic.AtomicBoolean();
+    private boolean quietTile;
+    private volatile int quietEpoch;
+    private String quietLabel="OFF";
+    private boolean quietReadPending=true;
+    private String quietInfo="";
+    private void showQuietLabel(String label) {
+        quietLabel=label;
+        if(bindings!=null) bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
+    }
+    private void toggleQuiet() {
+        if(!quietTile || !resumed) return;
+        final String profile=telemetry.getLatest().getRaw("profile.key");
+        if(!DriverProfileNormalizer.isValidProfileKey(profile) || !telemetry.getLatest().connected) {
+            Toast.makeText(this,"Waiting for driver profile",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if(!faderBusy.compareAndSet(false,true)) return;
+        quietReadPending=false;
+        final int ticket=++quietEpoch; // Discard delayed status reads after a tap.
+        showQuietLabel("…");
+        new Thread(()->{
+            try {
+                SharedPreferences p=getApplicationContext().getSharedPreferences("quiet_position",0);
+                com.gen5w.launcher.ipc.QuietFader.Result result=
+                    com.gen5w.launcher.ipc.RadioAudio.moveFader(new com.gen5w.launcher.ipc.QuietFader.Session(){
+                        public boolean current(){
+                            TelemetryModel.Snapshot snap=telemetry.getLatest();
+                            return ticket==quietEpoch && snap.connected && profile.equals(snap.getRaw("profile.key"));
+                        }
+                        public int saved(){return p.getInt(profile,-1);}
+                        public boolean remember(int mark) {
+                            SharedPreferences.Editor e=p.edit();
+                            if(mark<0) e.remove(profile); else e.putInt(profile,mark);
+                            return e.commit();
+                        }
+                        public void sleep(int ms) throws InterruptedException {Thread.sleep(ms);}
+                    });
+                mainHandler.post(()->finishQuiet(ticket,result.label,result.detail));
+            } catch(Exception | LinkageError e) {
+                mainHandler.post(()->finishQuiet(ticket,"Check",e.getClass().getSimpleName()));
+            } finally { faderBusy.set(false); }
+        },"sonata-fader").start();
+    }
+    private void finishQuiet(int ticket,String label,String detail){
+        if(ticket!=quietEpoch || !resumed || !quietTile || isFinishing() || isDestroyed())return;
+        quietInfo="Quiet Mode   "+label+" • "+detail+"\n";
+        showQuietLabel(label);
+        Toast.makeText(this,"Check".equals(label)?"Check fader • See SXM Info":"Quiet Mode "+label,Toast.LENGTH_SHORT).show();
+    }
+
     private void handleWidgetAction(View view, ActionSpec action) {
         soundPlayer.playClick(view);
         if (action == null) {
             return;
         }
         String t = action.type;
+        if (QuietTile.TYPE.equals(t)) { toggleQuiet(); return; }
         if ("sxm_info".equals(t)){
-            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.1")
-                .setMessage(nowPlaying==null?"Player inactive":nowPlaying.satelliteDiagnostics())
+            if (nowPlaying!=null && nowPlaying.showNatureInfo(this)) return;
+            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.4")
+                .setMessage(nowPlaying==null?"Player inactive":quietInfo+nowPlaying.satelliteDiagnostics())
                 .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
                 .setPositiveButton("OK",null).show();
             return;

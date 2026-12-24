@@ -15,6 +15,8 @@ public final class RadioAudio {
                     .getConstructor(Context.class).newInstance(context.getApplicationContext());
         } catch(Exception ignored){} catch(LinkageError ignored){}
     }
+    public static String quietStatus(){return QuietFader.status(manager);}
+    public static QuietFader.Result moveFader(QuietFader.Session state){return QuietFader.tap(manager,state);}
     public static Boolean read(){
         Object m=manager;
         if(m==null)return null;
