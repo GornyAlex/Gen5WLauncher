@@ -24,6 +24,8 @@ import android.view.KeyEvent;
 import com.gen5w.launcher.action.AppLauncher;
 import com.gen5w.launcher.ipc.NowPlayingNormalizer;
 import com.gen5w.launcher.ipc.SwitcherClient;
+import com.gen5w.launcher.ipc.RadioAudio;
+import com.gen5w.launcher.ipc.UserMute;
 import com.gen5w.launcher.model.ActionSpec;
 import com.gen5w.launcher.render.AssetResolver;
 
@@ -93,14 +95,15 @@ public final class NowPlayingController {
     });
 
     private final Map<String, RemoteMediaSlot> remoteSlots = new HashMap<String, RemoteMediaSlot>();
+    private final RadioArtwork radioArtwork;
     private Listener listener;
     private boolean receiverRegistered = false;
-    private NowPlayingNormalizer.State currentState = NowPlayingNormalizer.State.IDLE;
+    private volatile NowPlayingNormalizer.State currentState = NowPlayingNormalizer.State.IDLE;
     private Bitmap currentAlbumArt = null;
     private int lastArtworkHash = 0;
     private int lastArtworkLen = 0;
     private String lastArtworkUri = "";
-    private int artworkDecodeSeq = 0;
+    private volatile int artworkDecodeSeq = 0;
 
     private Object btAvrcpProxy = null;
     private boolean btAvrcpRequested = false;
@@ -262,6 +265,16 @@ public final class NowPlayingController {
 
     public NowPlayingController(Context context) {
         this.appContext = context.getApplicationContext();
+        natureArt = new NatureArtwork(appContext);
+        radioArtwork = new RadioArtwork(appContext, new RadioArtwork.Output() {
+            @Override public void display(Bitmap bitmap, String key, String origin) {
+                if (bitmap == null) return;
+                currentAlbumArt = bitmap;
+                currentState = currentState.copy();
+                currentState.hasArtwork = true;
+                notifyListener();
+            }
+        });
         initRemoteSlots();
     }
 
@@ -290,7 +303,6 @@ public final class NowPlayingController {
                 "android.intent.action.REMOTE_RADIO_SERVICE",
                 "com.hkmc.remote.media.IRemoteRadioService$Stub",
                 null));
-        remoteSlots.put("sxm", remoteSlots.get("radio"));
     }
 
     public void setListener(Listener listener) {
@@ -306,10 +318,14 @@ public final class NowPlayingController {
     }
 
     public Map<String, String> buildTelemetryOverlay() {
-        return currentState.toTelemetryMap(SystemClock.elapsedRealtime());
+        NowPlayingNormalizer.State state=currentState;
+        Map<String,String> view=state.toTelemetryMap(SystemClock.elapsedRealtime());
+        if(RadioAudio.held(state.sourceId))view.put("audio.muted","1");
+        return view;
     }
 
     public void start() {
+        RadioAudio.prepare(appContext);
         if (!receiverRegistered) {
             IntentFilter filter = new IntentFilter();
             for (String act : NowPlayingNormalizer.ALL_MEDIA_BROADCAST_ACTIONS) {
@@ -341,6 +357,9 @@ public final class NowPlayingController {
     }
 
     public void release() {
+        released=true;
+        muteFeedback=null;
+        muteExecutor.shutdownNow();
         if (receiverRegistered) {
             try {
                 appContext.unregisterReceiver(mediaReceiver);
@@ -370,6 +389,8 @@ public final class NowPlayingController {
                 slot.sendCmdMethod = null;
             }
         }
+        ++artworkDecodeSeq;
+        radioArtwork.release();
         artDecodeExecutor.shutdownNow();
         remoteCmdExecutor.shutdownNow();
     }
@@ -380,8 +401,21 @@ public final class NowPlayingController {
             return;
         }
         Map<String, Object> extrasMap = extractBundleMap(intent.getExtras());
+        if (NatureArtwork.ACTION.equals(action) && extrasMap!=null && extrasMap.containsKey("title")) {
+            String name=String.valueOf(extrasMap.get("title")).replace('_',' ').trim();
+            if (name.isEmpty() || "null".equalsIgnoreCase(name)) extrasMap.remove("title");
+        }
         NowPlayingNormalizer.State next = NowPlayingNormalizer.applyBroadcast(
                 currentState, action, extrasMap, SystemClock.elapsedRealtime());
+        boolean sourceChanged = !currentState.sourceId.equals(next.sourceId)
+                || !currentState.sourceLabel.equals(next.sourceLabel);
+        if (sourceChanged) {
+            if ("nature_sound".equals(currentState.sourceId)) clearNature();
+            muteEpoch++;
+            RadioAudio.forget();
+            radioArtwork.stop();
+            resetArtwork();
+        }
         currentState = next;
 
         if ("bt_audio".equals(next.sourceId)) {
@@ -390,11 +424,112 @@ public final class NowPlayingController {
             ensureRemoteSlotBound(remoteSlots.get(next.sourceId));
         }
 
+        if ("nature_sound".equals(next.sourceId)) {
+            updateNature(action,extrasMap);
+            return;
+        }
+        boolean sxm = "sxm".equals(next.sourceId);
+        if (sxm || ("radio".equals(next.sourceId) && "FM Radio".equals(next.sourceLabel))) {
+            if ("com.hkmc.radio.widgetupdate".equals(action) || "com.hkmc.sxmradio.widgetupdate".equals(action)) {
+                if (radioArtwork.tune(sxm, extrasMap)) resetArtwork();
+            }
+            currentState = next.copy();
+            currentState.hasArtwork = currentAlbumArt != null;
+            notifyListener();
+            return;
+        }
         if (next.artworkChanged) {
             scheduleArtworkUpdate(next.artworkRawBytes, next.artworkUri, next.hasArtwork);
         } else {
             notifyListener();
         }
+    }
+
+    private final NatureArtwork natureArt;
+    private String natureTitle="", natureStatus="", natureFields="";
+    private final Map<String,Object> natureData=new LinkedHashMap<>();
+    private int natureEpoch;
+
+    private void clearNature() {
+        natureEpoch++;
+        natureTitle=natureStatus=natureFields="";
+        natureData.clear();
+    }
+    private void updateNature(String action,Map<String,Object> data) {
+        boolean changed=!natureTitle.equals(currentState.title);
+        if (changed) {
+            clearNature();
+            resetArtwork();
+            natureTitle=currentState.title;
+        }
+        boolean added=false;
+        if (NatureArtwork.ACTION.equals(action) && data!=null) {
+            StringBuilder keys=new StringBuilder();
+            for (Map.Entry<String,Object> entry:data.entrySet()) {
+                String k=entry.getKey();
+                Object v=entry.getValue();
+                if (k==null || k.length()>96) continue;
+                if (keys.length()<130) keys.append(k).append(" ");
+                if (!NatureArtwork.payload(k,v) || natureData.size()>=16 && !natureData.containsKey(k)) continue;
+                Object old=natureData.get(k);
+                if (v instanceof byte[] && old instanceof byte[] && Arrays.equals((byte[])old,(byte[])v)) continue;
+                if (!v.equals(old)) {
+                    natureData.put(k,v);
+                    added=true;
+                }
+            }
+            if (changed || added || natureFields.isEmpty()) natureFields=keys.toString();
+        }
+        currentState=currentState.copy();
+        currentState.artworkUri="";
+        currentState.artworkRawBytes=null;
+        currentState.hasArtwork=currentAlbumArt!=null;
+        if (changed || added) loadNature();
+        notifyListener();
+    }
+    private void loadNature() {
+        if (released) return;
+        final int seq=++artworkDecodeSeq;
+        final String scene=NatureIndex.key(natureTitle);
+        final Map<String,Object> fields=new LinkedHashMap<>(natureData);
+        natureStatus="Reading OEM artwork…";
+        artDecodeExecutor.execute(()->{
+            if(released || seq!=artworkDecodeSeq) return;
+            NatureArtwork.Result loaded;
+            try { loaded=natureArt.load(scene,fields); }
+            catch (Exception | LinkageError | OutOfMemoryError failure) {
+                loaded=new NatureArtwork.Result(null,"Unavailable • "+failure.getClass().getSimpleName());
+            }
+            final NatureArtwork.Result result=loaded;
+            mainHandler.post(()->{
+                if(released || seq!=artworkDecodeSeq || !"nature_sound".equals(currentState.sourceId)) return;
+                natureStatus=result.source;
+                if(result.image!=null) currentAlbumArt=result.image;
+                currentState=currentState.copy();
+                currentState.hasArtwork=currentAlbumArt!=null;
+                notifyListener();
+            });
+        });
+    }
+    public boolean showNatureInfo(android.app.Activity activity) {
+        if (released || !"nature_sound".equals(currentState.sourceId)) return false;
+        final int epoch=natureEpoch;
+        final String scene=NatureIndex.key(natureTitle);
+        new NaturePicker(activity,natureArt,artDecodeExecutor,natureTitle,natureStatus+"\n"+natureFields,
+                !scene.isEmpty() && !scene.equals("soundsofnature"),new NaturePicker.Selection() {
+            public boolean current() { return !released && natureEpoch==epoch; }
+            public void select(NatureArtwork.Cover item) {
+                if(!current()) return;
+                try { natureArt.save(scene,item); }
+                catch (RuntimeException unavailable) { natureStatus="Cannot save selection"; return; }
+                resetArtwork();
+                currentState=currentState.copy();
+                currentState.hasArtwork=false;
+                notifyListener();
+                loadNature();
+            }
+        }).show();
+        return true;
     }
 
     private static Map<String, Object> extractBundleMap(Bundle extras) {
@@ -411,13 +546,16 @@ public final class NowPlayingController {
         return out;
     }
 
+    private void resetArtwork() {
+        lastArtworkHash = lastArtworkLen = 0;
+        lastArtworkUri = "";
+        artworkDecodeSeq++;
+        currentAlbumArt = null;
+    }
+
     private void scheduleArtworkUpdate(final byte[] rawBytes, final String artUri, boolean hasArtFlag) {
         if (!hasArtFlag || (rawBytes == null && (artUri == null || artUri.isEmpty()))) {
-            lastArtworkHash = 0;
-            lastArtworkLen = 0;
-            lastArtworkUri = "";
-            artworkDecodeSeq++;
-            currentAlbumArt = null;
+            resetArtwork();
             notifyListener();
             return;
         }
@@ -537,6 +675,53 @@ public final class NowPlayingController {
                 || "media_open".equals(low);
     }
 
+    private final ExecutorService muteExecutor=Executors.newSingleThreadExecutor();
+    private volatile int muteEpoch;
+    private boolean mutePending;
+    private volatile boolean released;
+    private SwitcherClient.SimpleCallback muteFeedback;
+    private String muteInfo="";
+    public void setMuteFeedback(SwitcherClient.SimpleCallback cb){muteFeedback=cb;}
+
+    private void muteFinished(boolean ok,String status) {
+        mutePending=false;
+        if(released)return;
+        muteInfo=status;
+        if(muteFeedback!=null)muteFeedback.onResult(ok,status);
+    }
+
+    private void toggleRadio(final String source) {
+        if(mutePending || released)return;
+        final int epoch=muteEpoch;
+        mutePending=true;
+        muteInfo="Reading user mute";
+        SwitcherClient.sendCarCommandAsync("radio_user_mute","",(ok,status)->{
+            if(released)return;
+            // A missing interface is the only reply that guarantees no write was tried.
+            // Never replay a command after a timeout, rejection or ambiguous result.
+            if(!ok && status!=null && status.startsWith(UserMute.NO_API)
+                    && source.equals(currentState.sourceId)){
+                muteExecutor.execute(()->{
+                    if(released)return;
+                    if(!source.equals(currentState.sourceId)){
+                        mainHandler.post(()->muteFinished(false,"Source changed"));
+                        return;
+                    }
+                    UserMute.Result result=RadioAudio.toggle(source,()->!released && muteEpoch==epoch && source.equals(currentState.sourceId));
+                    String text=result.text+(result.ok?"":"\nSvc "+status.substring(UserMute.NO_API.length()));
+                    mainHandler.post(()->muteFinished(result.ok,text));
+                });
+            }else muteFinished(ok,"Svc "+status);
+        });
+    }
+
+    // Same AudioManager route as B2. Do not duplicate a key through HomeSwitcher.
+    private void satelliteKey(int keyCode) {
+        boolean sent=dispatchAudioManagerMediaKey(keyCode);
+        String name=keyCode==KeyEvent.KEYCODE_MEDIA_NEXT ? "next" : "prev";
+        radioArtwork.transport("AudioManager "+name+(sent?" sent":" failed"));
+    }
+
     public boolean dispatchMediaCommand(Context activityContext, String rawCmd) {
         if (rawCmd == null) {
             return false;
@@ -558,10 +743,16 @@ public final class NowPlayingController {
         String svcCmd = isNext ? "media_next" : (isPrev ? "media_prev" : "media_play_pause");
         boolean handledByOem = false;
 
-        if ("radio".equals(src) || "sxm".equals(src)) {
+        if (UserMute.radio(src)) {
             if (isPlayPause) {
-                SwitcherClient.sendCarCommandAsync("volume_mute_toggle", "", null);
+                toggleRadio(src);
                 handledByOem = true;
+            } else if ("sxm".equals(src)) {
+                final int key=isNext ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                radioArtwork.stepSatellite(isNext,new Runnable(){ public void run(){
+                    if ("sxm".equals(currentState.sourceId)) satelliteKey(key);
+                }});
+                handledByOem=true;
             } else {
                 int rCmd = isNext ? RADIO_CMD_NEXT : RADIO_CMD_PREV;
                 handledByOem = sendRemoteSlotCommand(remoteSlots.get("radio"), rCmd, keyCode, svcCmd);
@@ -577,18 +768,6 @@ public final class NowPlayingController {
 
         if (!handledByOem) {
             dispatchFallbackMediaCommand(keyCode, svcCmd);
-        }
-
-        // Only flip playing optimistically for live radio/SXM mute toggles (which do not emit a
-        // widgetupdate broadcast on muteAV). For CarPlay and other track-based sources, wait for
-        // the authoritative playstate broadcast so we never freeze the progress bar if the remote
-        // endpoint ignores a play/pause request.
-        if (isPlayPause && ("radio".equals(src) || "sxm".equals(src)) && currentState.hasActiveMedia()) {
-            NowPlayingNormalizer.State optimistic = currentState.copy();
-            optimistic.playing = !currentState.playing;
-            optimistic.lastTimeSampleAtMs = SystemClock.elapsedRealtime();
-            currentState = optimistic;
-            notifyListener();
         }
 
         mainHandler.postDelayed(new Runnable() {
@@ -646,24 +825,35 @@ public final class NowPlayingController {
         return AppLauncher.launchPreset(ctx, "mediagate");
     }
 
-    private void dispatchAudioManagerMediaKey(int keyCode) {
+    public String satelliteDiagnostics(){
+        String radio=radioArtwork.diagnostics();
+        return muteInfo.isEmpty()?radio:"Mute    "+muteInfo+"\n"+radio;
+    }
+
+    private boolean dispatchAudioManagerMediaKey(int keyCode) {
         try {
             AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
             if (am == null) {
-                return;
+                return false;
             }
             long now = SystemClock.uptimeMillis();
             KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0);
             KeyEvent up = new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0);
             am.dispatchMediaKeyEvent(down);
-            am.dispatchMediaKeyEvent(up);
+            // Once DOWN is accepted, a failed UP must not generate another play/pause.
+            try { am.dispatchMediaKeyEvent(up); }
+            catch(Throwable error){return keyCode==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;}
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
     private void dispatchFallbackMediaCommand(int keyCode, String svcCmd) {
-        if (keyCode != 0) {
-            dispatchAudioManagerMediaKey(keyCode);
+        // A second toggle via HomeSwitcher would undo a delivered play/pause.
+        if (keyCode != 0 && dispatchAudioManagerMediaKey(keyCode)
+                && keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            return;
         }
         if (svcCmd != null && !svcCmd.isEmpty()) {
             SwitcherClient.sendCarCommandAsync(svcCmd, "", null);

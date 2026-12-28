@@ -47,6 +47,15 @@ final class SwitcherOverlayDialog extends FrameLayout {
     private final TextView testBtn;
     private final TextView promptChooserBtn;
     private final TextView autoBootBtn;
+    private ProjectionWidthDialog widthDialog;
+
+    void dismissProjection() {
+        if (widthDialog != null) {
+            widthDialog.dismiss();
+            widthDialog = null;
+        }
+    }
+
     private boolean currentAutoBoot = true;
 
     SwitcherOverlayDialog(Context context, SafeClickSoundPlayer sound, Actions actions) {
@@ -73,6 +82,17 @@ final class SwitcherOverlayDialog extends FrameLayout {
         title.setTextSize(TypedValue.COMPLEX_UNIT_PX, 27f);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView full = makeBtn(context, "Phone Projection", 0xFF293747, 0xFFE8C69B);
+        full.setOnClickListener(v -> {
+            if (widthDialog == null || !widthDialog.isShowing()) {
+                widthDialog = new ProjectionWidthDialog(context);
+                if (context instanceof MainActivity)
+                    widthDialog.setOnDismissListener(d -> ((MainActivity) context).refreshProjection());
+                widthDialog.show();
+            }
+        });
+        header.addView(full);
+        header.addView(new View(context), new LinearLayout.LayoutParams(14, 1));
         TextView closeBtn = makeBtn(context, "Close", 0xFF1E293B, 0xFF64748B);
         closeBtn.setOnClickListener(new OnClickListener() {
             @Override

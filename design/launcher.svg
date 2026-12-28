@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="graphite" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#384653"/><stop offset="1" stop-color="#151E28"/>
+    </linearGradient>
+    <linearGradient id="ice" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#F2F9FA"/><stop offset="1" stop-color="#C1CEDA"/>
+    </linearGradient>
+    <linearGradient id="aqua" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#A5E4DC"/><stop offset="1" stop-color="#74C8C3"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="508" height="508" rx="118" fill="url(#graphite)" stroke="#566774" stroke-opacity=".65" stroke-width="4"/>
+<rect x="95" y="95" width="134" height="134" rx="26" fill="none" stroke="url(#ice)" stroke-width="20"/><rect x="283" y="95" width="134" height="134" rx="26" fill="none" stroke="url(#ice)" stroke-width="20"/><rect x="95" y="283" width="134" height="134" rx="26" fill="none" stroke="url(#ice)" stroke-width="20"/><rect x="274" y="274" width="66" height="66" rx="10" fill="url(#aqua)" stroke="none" stroke-width="0"/><rect x="360" y="274" width="66" height="66" rx="10" fill="url(#aqua)" stroke="none" stroke-width="0"/><rect x="274" y="360" width="66" height="66" rx="10" fill="url(#aqua)" stroke="none" stroke-width="0"/><rect x="360" y="360" width="66" height="66" rx="10" fill="url(#aqua)" stroke="none" stroke-width="0"/></svg>
