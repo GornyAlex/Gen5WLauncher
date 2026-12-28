@@ -62,7 +62,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class HomeSwitcher {
     static final String SOCKET_NAME = "gen5w_launcher_ctl";
     private static final String CUSTOM_PKG = "com.gen5w.launcher";
-    private static final int EXPECTED_APP_VERSION_CODE = 33;
+    private static final int EXPECTED_APP_VERSION_CODE = 35;
     private static final int MAX_IPC_LINE_BYTES = 16384;
     private static final long LOOP_TICK_MS = 2_000L;
     private static final long BOOT_GRACE_MS = 10_000L;
@@ -715,12 +715,13 @@ public final class HomeSwitcher {
         }
 
         DirectCarServiceBridge.CommandReply reply;
+        long waitMs = "projection_width".equals(carCmd) ? 21000L : CAR_CMD_TIMEOUT_MS;
         try {
-            reply = future.get(CAR_CMD_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            reply = future.get(waitMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException te) {
             future.cancel(true);
-            System.err.println("[HomeSwitcher] CAR_CMD timed out after " + CAR_CMD_TIMEOUT_MS + "ms: " + carCmd);
-            return buildCarCmdJson(false, "Timed out (1.8s): " + carCmd + " did not respond on this vehicle");
+            System.err.println("[HomeSwitcher] CAR_CMD timed out after " + waitMs + "ms: " + carCmd);
+            return buildCarCmdJson(false, "Timed out: " + carCmd + " did not respond on this vehicle");
         } catch (ExecutionException ee) {
             Throwable cause = ee.getCause();
             String errMsg = cause == null ? ee.getMessage() : cause.getMessage();

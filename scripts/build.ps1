@@ -261,11 +261,19 @@ Invoke-Checked $Aapt @(
     "-F", $BaseApk
 ) "Package resources & manifest with aapt"
 
+# Resolve OEM radio APIs at compile time only. The head unit supplies these classes.
+$RadioApi = Join-Path $AppWork "radio-api"
+New-Item -ItemType Directory -Force -Path $RadioApi | Out-Null
+$RadioApiFiles = @(Get-ChildItem (Join-Path $Root "stubs") -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName)
+Invoke-Checked $Javac (@(
+    "--release", "8", "-encoding", "UTF-8", "-cp", $AndroidJar, "-d", $RadioApi
+) + $RadioApiFiles) "Compile HKMC radio interfaces"
+
 $AppJavaFiles = @(Get-ChildItem (Join-Path $Root "app\java") -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName) +
                 @(Get-ChildItem $AppGen -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName)
 Invoke-Checked $Javac (@(
     "--release", "8", "-encoding", "UTF-8", "-Xlint:-options", "-nowarn",
-    "-cp", "$AndroidJar;$SharedClasses",
+    "-cp", "$AndroidJar;$SharedClasses;$RadioApi",
     "-d", $AppClasses
 ) + $AppJavaFiles) "Compile Gen5WLauncher APK Java"
 
@@ -274,7 +282,7 @@ Invoke-Checked $Jar @("cf", $AppInputJar, "-C", $AppClasses, ".", "-C", $SharedC
 Invoke-Checked $Java @(
     "-Xmx1024M", "-jar", $D8Jar,
     "--release", "--min-api", "19",
-    "--lib", $AndroidJar,
+    "--lib", $AndroidJar, "--classpath", $RadioApi,
     "--output", $AppDex,
     $AppInputJar
 ) "Dex Gen5WLauncher APK -> classes.dex"
@@ -309,8 +317,10 @@ Invoke-Checked $Java @(
 ) "Sign APK (v1 JAR scheme for KitKat)"
 
 # 6. Populate standalone NEMESIS package descriptor & lifecycle scripts
+New-Item -ItemType Directory -Force -Path (Join-Path $NemesisStage "icons") | Out-Null
+Copy-Item (Join-Path $Root "app\res\drawable\ic_launcher.png") (Join-Path $NemesisStage "icons\icon.png")
 $NemesisTemplateIn = [System.IO.File]::ReadAllText((Join-Path $Root "nemesis\NEMESIS.data.in"), [System.Text.Encoding]::UTF8)
-$Descriptor = $NemesisTemplateIn.Replace("@PACKAGE_VERSION@", $Version)
+$Descriptor = $NemesisTemplateIn.Replace("@PACKAGE_VERSION@", "$Version.2")
 Write-Utf8Lf (Join-Path $NemesisStage "NEMESIS.data") $Descriptor
 
 Copy-FileNormalizedLf (Join-Path $Root "nemesis\svc\home-switcher.sh") (Join-Path $NemesisSvcDir "home-switcher.sh")
@@ -333,8 +343,8 @@ Write-Utf8Lf (Join-Path $NemesisStickStage "NEMESIS.data") "[nemesis]`nversion=1
 
 $ReadmeIn = [System.IO.File]::ReadAllText((Join-Path $Root "nemesis\README.txt"), [System.Text.Encoding]::UTF8)
 $ReadmeOut = $ReadmeIn.
-    Replace("@NAME@", "Gen5W Theme Launcher").
-    Replace("@VERSION@", $Version).
+    Replace("@NAME@", "Gen5W Launcher RadioArt HEV B5.8").
+    Replace("@VERSION@", "$Version.2").
     Replace("@PACKAGE_ID@", $NemesisPkgId)
 Write-Utf8Lf (Join-Path $NemesisStickStage "README.txt") $ReadmeOut
 
@@ -381,8 +391,8 @@ $InnerMeta = [System.IO.File]::ReadAllText((Join-Path $NemesisStage "NEMESIS.dat
 foreach ($reqLine in @(
     'id=gen5w.launcher',
     'type=application,service',
-    "package-version=$Version",
-    'name=Gen5W Theme Launcher',
+    "package-version=$Version.2",
+    'name=Gen5W Launcher RadioArt HEV B5.8',
     'short-desc="Themed Homescreen Replacement"',
     'detailed-desc="Replaces the main homescreen. Download and make custom themes from https://market.ioniqthemes.com"'
 )) {

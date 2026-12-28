@@ -1,6 +1,7 @@
 package com.gen5w.launcher.svc;
 
 import android.os.Binder;
+import com.gen5w.launcher.ipc.UserMute;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -308,7 +309,7 @@ final class DirectCarServiceBridge {
             out.put("audio.volume", String.valueOf(vol));
         }
         Integer muted = callIntNoArg(SVC_AUDIO, IFACE_AUDIO, "getUserMuteState", false);
-        if (muted != null) {
+        if (muted != null && (muted == 0 || muted == 1)) {
             out.put("audio.muted", muted != 0 ? "1" : "0");
         }
         String regSvc = resolveRegulationServiceName();
@@ -961,7 +962,59 @@ final class DirectCarServiceBridge {
         }
     }
 
+    private boolean supportsProjectionWidth() {
+        try {
+            Method get = Class.forName("android.os.SystemProperties").getMethod("get", String.class, String.class);
+            return "left_right".equals(get.invoke(null, "ro.device.splitscreen", ""))
+                    && "105".equals(get.invoke(null, "ro.product.opt.stepofspec", ""))
+                    && "".equals(get.invoke(null, "ro.product.opt.useppsettings", ""));
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
+    private CommandReply projectionWidth(String request) {
+        if (!supportsProjectionWidth()) return new CommandReply(false, "Unsupported projection settings on this unit.");
+        try {
+            String result = ProjectionWidth.execute(new ProjectionWidth.Settings() {
+                public String profile() {
+                    return ProjectionWidth.profile(
+                            callIntNoArg(SVC_USER_PROFILE, IFACE_USER_PROFILE, "getUserId", false),
+                            callBoolNoArg(SVC_USER_PROFILE, IFACE_USER_PROFILE, "isDriver1", false),
+                            callBoolNoArg(SVC_USER_PROFILE, IFACE_USER_PROFILE, "isDriver2", false),
+                            callBoolNoArg(SVC_USER_PROFILE, IFACE_USER_PROFILE, "isGuest", false),
+                            callBoolNoArg(SVC_USER_PROFILE, IFACE_USER_PROFILE, "isNoUserState", false));
+                }
+
+                // The shell fragment is constant. All operands are separate positional arguments.
+                private PreferredHomeHelper.CommandResult settings(String... args) {
+                    String[] cmd = new String[4 + args.length];
+                    cmd[0] = "/system/bin/sh";
+                    cmd[1] = "-c";
+                    cmd[2] = "export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin "
+                            + "LD_LIBRARY_PATH=/vendor/lib:/system/lib; exec settings \"$@\" 2>/dev/null";
+                    cmd[3] = "projection";
+                    System.arraycopy(args, 0, cmd, 4, args.length);
+                    return PreferredHomeHelper.runCommandCapture(cmd, 1400L);
+                }
+
+                public String read(String key) {
+                    PreferredHomeHelper.CommandResult response = settings("get", "system", key);
+                    return response.exitCode == 0 ? response.output.trim() : "";
+                }
+
+                public boolean write(String key, String value) {
+                    return settings("put", "system", key, value).exitCode == 0;
+                }
+            }, request);
+            return new CommandReply(true, result);
+        } catch (IllegalStateException e) {
+            return new CommandReply(false, e.getMessage());
+        }
+    }
+
     private CommandReply executeCommandInternal(String cmd, String arg, Map<String, String> snap) {
+        if ("projection_width".equals(cmd)) return projectionWidth(arg);
 
         // --- Doors & Locks ---
         if ("door_lock".equals(cmd) || "door_unlock".equals(cmd) || "door_lock_toggle".equals(cmd)) {
@@ -1293,11 +1346,34 @@ final class DirectCarServiceBridge {
             boolean ok = callVolumeSet(curStream, target);
             return new CommandReply(ok, ok ? ("Volume -> " + target) : "MicomAudioService unavailable");
         }
+        if ("radio_user_mute".equals(cmd)) {
+            IBinder binder=getBinder(SVC_AUDIO);
+            if(binder==null)return new CommandReply(false,UserMute.NO_API+"no service");
+            try {
+                ClassLoader loader=getInterfaceLoader(false);
+                Class<?> api=Class.forName(IFACE_AUDIO,false,loader);
+                Object audio=Class.forName(IFACE_AUDIO+"$Stub",false,loader)
+                        .getMethod("asInterface",IBinder.class).invoke(null,binder);
+                if(audio==null)return new CommandReply(false,UserMute.NO_API+"no proxy");
+                UserMute.Result result=UserMute.toggle(api,audio);
+                return new CommandReply(result.ok,result.text);
+            } catch(ClassNotFoundException | NoSuchMethodException absent){
+                return new CommandReply(false,UserMute.NO_API+"no interface");
+            } catch(Exception | LinkageError e){
+                return new CommandReply(false,"Mute "+e.getClass().getSimpleName());
+            }
+        }
         if ("volume_mute_toggle".equals(cmd)) {
-            Integer m = callIntNoArg(SVC_AUDIO, IFACE_AUDIO, "getUserMuteState", false);
-            boolean muted = (m != null) ? (m != 0) : "1".equals(snap.get("audio.muted"));
-            boolean ok = callVoidNoArg(SVC_AUDIO, IFACE_AUDIO, muted ? "unMuteAV" : "muteAV");
-            return new CommandReply(ok, ok ? (muted ? "Audio Unmuted" : "Audio Muted") : "MicomAudioService unavailable");
+            // B3 read user mute but changed a different AV mute latch. Use a single
+            // native volume-mute key, never the raw AV mute operation.
+            boolean sent=injectSystemMediaKey(android.view.KeyEvent.KEYCODE_VOLUME_MUTE);
+            return new CommandReply(sent, sent ? "" : "Volume mute key unavailable");
+        }
+        if ("restore_radio_audio".equals(cmd)) {
+            // Explicit user action only. Never toggle or change the volume during recovery.
+            String method = resolveTx(IFACE_AUDIO,"unMuteAV",false)!=null ? "unMuteAV" : "unmuteAV";
+            boolean sent=callVoidNoArg(SVC_AUDIO,IFACE_AUDIO,method);
+            return new CommandReply(sent, sent ? "AV unmute request sent" : "AV unmute unavailable");
         }
         if ("media_play_pause".equals(cmd) || "media_next".equals(cmd) || "media_prev".equals(cmd)
                 || "media_previous".equals(cmd) || "media_play".equals(cmd) || "media_pause".equals(cmd)) {

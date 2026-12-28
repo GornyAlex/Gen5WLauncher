@@ -237,8 +237,16 @@ public final class SwitcherClient {
             final String cmd,
             final String arg,
             final SimpleCallback callback) {
+        if (cmd != null && cmd.trim().toLowerCase(java.util.Locale.US).startsWith("projection_width")) {
+            if (callback != null) callback.onResult(false, "Use the Full Screen dialog.");
+            return;
+        }
         final String wire = "CAR_CMD|" + safe(cmd) + "|" + safe(arg);
         sendSimpleWireAsync(wire, CMD_TIMEOUT_MS, callback);
+    }
+
+    public static void projectionWidthAsync(String request, SimpleCallback callback) {
+        sendSimpleWireAsync("CAR_CMD|projection_width|" + safe(request), 22500, callback);
     }
 
     private static void sendSimpleWireAsync(
