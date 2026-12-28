@@ -1,8 +1,16 @@
-# Sonata Hybrid • RadioArt HEV B5.8
+# Sonata Hybrid • RadioArt HEV B5.9
 
 This development branch starts from DVWburner/Gen5WLauncher v0.6.5 (e459f58). The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
 
 **Source branch for owners and developers.** The upstream downloads linked from the main README do not include these changes. This build shares both the NEMESIS ID `gen5w.launcher` and Android package `com.gen5w.launcher` with the original. Do not install it alongside the original or assume an update signed by another key will work.
+
+## B5.9
+
+Gen5W Themes now opens Home without calling `finish()` explicitly during the transition. The previous call triggered a `GET_TASKS` security exception on a Gen5W head unit. The app requests no additional permissions. Audio polling, MODE handling and projection settings are unchanged. The cause of delayed volume and hardware controls is still unknown.
+
+While parked, try Open Home from a fresh launch of Themes and again after opening Themes from Home. Verify that Home appears, that returning to Themes works, and that Activate & Go Home still loads the selected theme.
+
+NEMESIS package 0.6.5.3, Android versionCode 36, versionName 0.6.5.
 
 ## B5.8
 
@@ -53,9 +61,9 @@ The tile reads back the position when the launcher resumes. **ON** means fully f
 
 ## Validation and limitations
 
-B5.8 requires hardware testing. B5.4 was owner-tested on one 2023 Hyundai Sonata Hybrid Limited (US, Bose, SiriusXM). CarPlay, other trims and other vehicles remain unverified. OEM artwork availability and fader access depend on firmware. The original HomeSwitcher failsafe remains enabled.
+B5.9 requires hardware testing. B5.4 was owner-tested on one 2023 Hyundai Sonata Hybrid Limited (US, Bose, SiriusXM). CarPlay, other trims and other vehicles remain unverified. OEM artwork availability and fader access depend on firmware. The original HomeSwitcher failsafe remains enabled.
 
-Intermittent Android Auto disconnects and an incorrect −40 °C outside temperature after returning to Home have been reported. The cause is still under investigation. B5.8 includes no fix for these symptoms.
+Intermittent Android Auto disconnects and an incorrect −40 °C outside temperature after returning to Home have been reported. The cause is still under investigation. B5.9 includes no fix for these symptoms.
 
 ## Development
 

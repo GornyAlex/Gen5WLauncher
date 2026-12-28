@@ -511,7 +511,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         }
         if ("sxm_info".equals(t)){
             if (nowPlaying!=null && nowPlaying.showNatureInfo(this)) return;
-            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.8")
+            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.9")
                 .setMessage(nowPlaying==null?"Player inactive":quietInfo+nowPlaying.satelliteDiagnostics())
                 .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
                 .setPositiveButton("OK",null).show();

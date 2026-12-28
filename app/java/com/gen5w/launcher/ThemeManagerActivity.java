@@ -2076,8 +2076,9 @@ public final class ThemeManagerActivity extends Activity implements TelemetryMod
     private void openGen5WHome() {
         Intent home = new Intent(this, MainActivity.class);
         home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        // MainActivity is singleTask. CLEAR_TOP removes Themes when returning to Home.
+        // An extra finish() here can trigger a denied getTasks() call on Gen5W.
         startActivity(home);
-        finish();
     }
 
     private void openWifiSettings() {
