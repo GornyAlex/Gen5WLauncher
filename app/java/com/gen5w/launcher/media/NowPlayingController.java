@@ -1,5 +1,6 @@
 package com.gen5w.launcher.media;
 
+import com.gen5w.launcher.LauncherTrace;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
@@ -75,6 +76,9 @@ public final class NowPlayingController {
     private static final int BT_CMD_NEXT = 7;
     private static final int BT_CMD_PREV = 8;
 
+    private final MediaSelection selection = new MediaSelection();
+    private int refreshSequence;
+    private long lastRefresh = -1000;
     private final Context appContext;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService artDecodeExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -114,7 +118,11 @@ public final class NowPlayingController {
             if (intent == null) {
                 return;
             }
+            if (released) return;
+            long start = SystemClock.uptimeMillis();
             handleBroadcastIntent(intent);
+            long cost = SystemClock.uptimeMillis() - start;
+            if (cost >= 150) LauncherTrace.mark("media_ms_" + cost);
         }
     };
 
@@ -332,16 +340,18 @@ public final class NowPlayingController {
                 filter.addAction(act);
             }
             try {
+                for (String signal : MediaSelection.SIGNALS) filter.addAction(signal);
                 appContext.registerReceiver(mediaReceiver, filter);
                 receiverRegistered = true;
             } catch (Throwable ignored) {
             }
         }
         requestWidgetUpdate();
+        int generation = ++refreshSequence;
         mainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (receiverRegistered && "none".equals(currentState.sourceId)) {
+                if (receiverRegistered && generation == refreshSequence && "none".equals(currentState.sourceId)) {
                     requestWidgetUpdate();
                 }
             }
@@ -349,6 +359,9 @@ public final class NowPlayingController {
     }
 
     public void requestWidgetUpdate() {
+        long now = SystemClock.elapsedRealtime();
+        if (released || now - lastRefresh < 150L) return;
+        lastRefresh = now;
         try {
             Intent req = new Intent("com.hkmc.request.widgetupdate");
             appContext.sendBroadcast(req);
@@ -405,11 +418,21 @@ public final class NowPlayingController {
             String name=String.valueOf(extrasMap.get("title")).replace('_',' ').trim();
             if (name.isEmpty() || "null".equalsIgnoreCase(name)) extrasMap.remove("title");
         }
-        NowPlayingNormalizer.State next = NowPlayingNormalizer.applyBroadcast(
+        NowPlayingNormalizer.State next = selection.accept(
                 currentState, action, extrasMap, SystemClock.elapsedRealtime());
+        if (next == null) return;
+        action = selection.packetAction(action);
+        extrasMap = selection.packetData(extrasMap);
+        if (selection.needsRefresh()) {
+            int generation = ++refreshSequence;
+            mainHandler.postDelayed(() -> {
+                if (generation == refreshSequence && receiverRegistered) requestWidgetUpdate();
+            }, 300L);
+        }
         boolean sourceChanged = !currentState.sourceId.equals(next.sourceId)
                 || !currentState.sourceLabel.equals(next.sourceLabel);
         if (sourceChanged) {
+            LauncherTrace.mark("source_" + next.sourceId);
             if ("nature_sound".equals(currentState.sourceId)) clearNature();
             muteEpoch++;
             RadioAudio.forget();

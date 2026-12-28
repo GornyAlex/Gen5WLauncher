@@ -50,6 +50,57 @@ public class SourceSwitchTest {
             throw new AssertionError(expected+" duplicate or wrong route "+events+" "+SwitcherClient.keys);
         events.clear();
     }
+    void checkModeRouting() throws Exception {
+        final String mode = "com.hkmc.mode.EXTRA_MODE_TYPE";
+        final String bt = "com.hkmc.audio.btaudio.widgetupdate";
+        send(FM, "frq_total", 9330);
+        send(bt,"filename","Android Phone","playstate",1);
+        expect("radio",0);
+        send("com.hkmc.intent.action.MEDIA_BLUETOOTH_SHORTCUT");
+        checkMedia(bt,"bt_audio");
+        send(MediaSelection.MODE, mode, 116);
+        send(AA, "title", "Music", "playstate", 1, "artwork_raw_image", new byte[]{63,63});
+        awaitDecodes(); Handler.flush(); expect("android_auto",63);
+        send(MediaSelection.DETACH); expect("none",0);
+        send(AA, "title", "Late"); expect("none",0);
+        send(MediaSelection.MODE, mode, 13);
+        send(SXM, "channel_no", 9, "channel_logo", new byte[]{67,67});
+        Handler.tick(); expect("sxm",67);
+        send(bt, "filename","Android Phone","playstate",1);
+        send(bt, "valid_media",false,"playstate",0);
+        send(AA, "title","Late");
+        Handler.tick(); expect("sxm",67); checkRadio();
+        send(MediaSelection.MODE, mode, 54); expect("bt_audio",0);
+        checkMedia(bt,"bt_audio");
+        send(MediaSelection.MODE, mode, 129);
+        send(NatureArtwork.ACTION, "title","forest");
+        Handler.tick(); expect("nature_sound",0);
+        send(FM, "frq_total", 9330, "station_logo",new byte[]{88,44});
+        expect("nature_sound",0);
+        send(MediaSelection.MODE, "com.hkmc.mode.EXTRA_CHANGED_MODE", 2);
+        Handler.tick(); expect("radio",88);
+        if (!player.getState().title.contains("93.3")) throw new AssertionError("FM lost");
+        send(bt,"filename","Android Phone","playstate",1,"artwork_raw_image",new byte[]{77,77});
+        send(MediaSelection.MODE, mode, "FM1");
+        awaitDecodes(); Handler.tick(); expect("radio",88); checkRadio();
+        send(MediaSelection.MODE, mode, 13); expect("sxm",0);
+        send(SXM, "channel_no", 9); Handler.tick();
+        send(bt, "filename", "Android Phone", "playstate", 1);
+        if (!"sxm".equals(player.getState().sourceId)) throw new AssertionError("late Bluetooth");
+        send(MediaSelection.MODE, mode, 54); checkMedia(bt, "bt_audio");
+        send(MediaSelection.MODE, mode, "AM");
+        send(FM, "radio_mode","AM","frq_total",610);
+        send(bt, "filename","Android Phone","playstate",1);
+        expect("radio",0); checkRadio();
+        send(MediaSelection.MODE, mode, "GPM");
+        send(MediaSelection.AVAILABLE,mode,116,"com.hkmc.mode.EXTRA_ENABLE",false);
+        expect("none",0);
+        send(MediaSelection.ATTACH);
+        send(AA, "title","Reconnected"); expect("android_auto",0);
+        send(MediaSelection.MODE,mode,9876);
+        checkMedia("com.hkmc.audio.usb.widgetupdate","usb_music");
+        System.out.println("B5.10 mode replay, early FM, SXM art, late BT, mute routing, detach/reconnect and unknown mode OK");
+    }
     void run() throws Exception {
         try {
             String ns=NatureArtwork.ACTION;
@@ -122,6 +173,7 @@ public class SourceSwitchTest {
             send(FM,"radio_mode","AM","frq_total",610);
             checkRadio();
             System.out.println("AM mute, Android Auto / USB / CarPlay / BT media fallback OK");
+            checkModeRouting();
             System.out.println("Passed 12 controller checks including SXM arrows: Android Auto / FM HD1 / FM / SiriusXM / Android Auto and delayed results");
         } finally {player.release();}
     }

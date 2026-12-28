@@ -150,6 +150,8 @@ public final class ThemeManagerActivity extends Activity implements TelemetryMod
     protected void onCreate(Bundle savedInstanceState) {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         super.onCreate(savedInstanceState);
+        LauncherTrace.init(this);
+        LauncherTrace.mark("themes_create");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN);
 
         soundPlayer = new SafeClickSoundPlayer(this);
@@ -196,6 +198,7 @@ public final class ThemeManagerActivity extends Activity implements TelemetryMod
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        LauncherTrace.mark("themes_intent");
         setIntent(intent);
         String requestedTab = intent != null ? intent.getStringExtra(EXTRA_TAB) : null;
         if (TAB_STORE.equals(requestedTab) || TAB_INSTALLED.equals(requestedTab)) {
@@ -207,10 +210,18 @@ public final class ThemeManagerActivity extends Activity implements TelemetryMod
     @Override
     protected void onResume() {
         super.onResume();
+        LauncherTrace.mark("themes_resume");
         resumed = true;
         reloadInstalledPacks();
         mainHandler.removeCallbacks(switcherTicker);
         mainHandler.post(switcherTicker);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        long age = android.os.SystemClock.uptimeMillis() - event.getEventTime();
+        if (age >= 250 && event.getRepeatCount() == 0) LauncherTrace.mark("key_late_ms_" + age);
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -219,6 +230,7 @@ public final class ThemeManagerActivity extends Activity implements TelemetryMod
         resumed = false;
         mainHandler.removeCallbacks(switcherTicker);
         telemetry.stop();
+        LauncherTrace.mark("themes_pause");
         super.onPause();
     }
 
@@ -2078,7 +2090,13 @@ public final class ThemeManagerActivity extends Activity implements TelemetryMod
         home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         // MainActivity is singleTask. CLEAR_TOP removes Themes when returning to Home.
         // An extra finish() here can trigger a denied getTasks() call on Gen5W.
-        startActivity(home);
+        if (!HomeRequests.begin()) return;
+        try {
+            startActivity(home);
+        } catch (RuntimeException e) {
+            HomeRequests.failed();
+            Toast.makeText(this, "Unable to open Home", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openWifiSettings() {

@@ -138,6 +138,7 @@ final class DirectCarServiceBridge {
 
     private volatile int lastKnownFanStep = 3;
     private volatile int lastAudioStream = 3;
+    private long retryStream33At;
     private volatile int lastKnownHeatState = -1;
     private volatile float lastHeaterKw = 0f;
     private volatile Boolean lastKnownCelsius = null;
@@ -293,11 +294,16 @@ final class DirectCarServiceBridge {
         Integer curStream = callIntNoArg(SVC_AUDIO, IFACE_AUDIO, "getCurStreamType", false);
         int vol = -1;
         int usedStream = -1;
-        int[] tryStreams = (curStream != null && curStream >= 0)
-                ? new int[] { curStream, 3, 14 }
-                : new int[] { 3, 14 };
-        for (int s : tryStreams) {
+        // During AV-off the Sonata reports stream 33 without a volume table.
+        // Back off only failed telemetry reads, never writes or key processing.
+        long audioNow = android.os.SystemClock.elapsedRealtime();
+        int active = curStream == null ? -1 : curStream;
+        if (active != 33) retryStream33At = 0;
+        for (int i = 0; i < 3; i++) {
+            int s = i == 0 ? active : (i == 1 ? 3 : 14);
+            if (s < 0 || (i > 0 && s == active) || (s == 33 && audioNow < retryStream33At)) continue;
             Integer v = callVolumeGet(s);
+            if (s == 33 && (v == null || v < 0)) retryStream33At = audioNow + 1000L;
             if (v != null && v >= 0 && v <= MAX_AUDIO_LEVEL) {
                 vol = v;
                 usedStream = s;

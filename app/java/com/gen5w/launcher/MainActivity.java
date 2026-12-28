@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -87,12 +88,17 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     private String lastObservedProfileKey = "";
     private boolean resumed = false;
 
+    private long tickDue;
+    private long lastStatus = -1000L;
+    private boolean lastReachable = true;
     private final Runnable periodicTicker = new Runnable() {
         @Override
         public void run() {
             if (!resumed) {
                 return;
             }
+            long gap = SystemClock.uptimeMillis() - tickDue;
+            if (tickDue != 0 && gap >= 300) LauncherTrace.mark("main_late_ms_" + gap);
             if (bindings != null) {
                 bindings.updateClock();
                 if (nowPlaying != null && nowPlaying.getState().playing && !nowPlaying.getState().isLiveStream) {
@@ -100,12 +106,15 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                 }
             }
             pollSwitcher("STATUS");
+            tickDue = SystemClock.uptimeMillis() + 1000L;
             mainHandler.postDelayed(this, 1000L);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        LauncherTrace.init(this);
+        LauncherTrace.mark("home_create");
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         loadPackFromPrefs();
         showSystemBar = resolveEffectiveSystemBar();
@@ -160,18 +169,24 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         nowPlaying.setListener(new NowPlayingController.Listener() {
             @Override
             public void onNowPlayingUpdated(NowPlayingNormalizer.State state, android.graphics.Bitmap albumArt) {
-                if (bindings != null) {
+                if (resumed && bindings != null) {
                     bindings.updateNowPlayingArt(albumArt);
                     bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
                 }
             }
         });
-        nowPlaying.start();
+        // Register and request the initial widget once, from onResume.
+    }
+
+    void returnToHomePage() {
+        if (bindings != null) bindings.closeSetup();
+        closeOverlays();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        LauncherTrace.mark("home_intent");
         setIntent(intent);
         if(bindings!=null && intent!=null && Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_HOME))
             bindings.closeSetup();
@@ -183,6 +198,9 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     protected void onResume() {
         super.onResume();
         resumed = true;
+        HomeRequests.resumed(this);
+        LauncherTrace.mark("home_resume");
+        tickDue = 0;
         if (ThemePackManager.getPackChangeSeq(this) != loadedPackChangeSeq) {
             reloadThemePack();
         }
@@ -191,6 +209,10 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         telemetry.start();
         refreshProjection();
         if (nowPlaying != null) {
+            if (bindings != null) {
+                bindings.updateNowPlayingArt(nowPlaying.getAlbumArt());
+                bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
+            }
             nowPlaying.start();
         }
         mainHandler.removeCallbacks(periodicTicker);
@@ -198,10 +220,19 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     }
 
     @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        long age = android.os.SystemClock.uptimeMillis() - event.getEventTime();
+        if (age >= 250 && event.getRepeatCount() == 0) LauncherTrace.mark("key_late_ms_" + age);
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     protected void onPause() {
         if (switcherDialog != null) switcherDialog.dismissProjection();
         projection.reset();
         resumed = false;
+        HomeRequests.paused(this);
+        LauncherTrace.mark("home_pause");
         quietEpoch++; quietReadPending=true;
         mainHandler.removeCallbacks(periodicTicker);
         syncHomeAnimationsAndOverlayState();
@@ -232,6 +263,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        LauncherTrace.mark(hasFocus ? "home_focus" : "home_blur");
         if (hasFocus) {
             applySystemBarMode();
         }
@@ -511,7 +543,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         }
         if ("sxm_info".equals(t)){
             if (nowPlaying!=null && nowPlaying.showNatureInfo(this)) return;
-            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.9")
+            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.10")
                 .setMessage(nowPlaying==null?"Player inactive":quietInfo+nowPlaying.satelliteDiagnostics())
                 .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
                 .setPositiveButton("OK",null).show();
@@ -1000,11 +1032,22 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     }
 
     private void pollSwitcher(final String command) {
+        final long sent = SystemClock.uptimeMillis();
+        if ("STATUS".equals(command)) {
+            if (sent - lastStatus < 300L) return;
+            lastStatus = sent;
+        }
         SwitcherClient.sendAsync(command, new SwitcherClient.Callback() {
             @Override
             public void onResult(SwitcherClient.Status status) {
                 if (isFinishing() || isDestroyed()) {
                     return;
+                }
+                long latency = SystemClock.uptimeMillis() - sent;
+                if (latency >= 500L) LauncherTrace.mark("switcher_ms_" + latency);
+                if (lastReachable != status.serviceReachable) {
+                    lastReachable = status.serviceReachable;
+                    LauncherTrace.mark(lastReachable ? "switcher_online" : "switcher_offline");
                 }
                 latestSwitcherStatus = status;
                 if (bindings != null) {

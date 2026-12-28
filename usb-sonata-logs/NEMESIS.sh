@@ -1,0 +1,180 @@
+#!/system/bin/sh
+# One-shot, read-only vehicle diagnostics. Filtered diagnostics are written to USB.
+export PATH=/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin
+export LD_LIBRARY_PATH=/vendor/lib:/system/lib
+umask 077
+D=${0%/*}
+[ "$D" = "$0" ] && D=.
+[ -f "$D/NEMESIS.data" ] && [ -f "$D/NEMESIS.sh" ] || exit 1
+[ ! -e "$D/NEMESIS.emergency" ] || exit 1
+i=1
+while [ "$i" -le 99 ]; do
+    OUT="$D/Sonata-Logs-$i"
+    if mkdir "$OUT" 2>/dev/null; then break; fi
+    [ -d "$OUT" ] || exit 1
+    i=$((i+1))
+done
+[ "$i" -le 99 ] || exit 1
+R="$OUT/report.txt"
+echo 'Gen5W media and buttons snapshot 1.4' > "$R" || exit 1
+# No head, tail, sed, awk, printf, or busybox required.
+section() {
+    echo
+    echo "[$1]"
+}
+# Only non-sensitive diagnostic lines. Heuristic filters cannot guarantee anonymity.
+privacy='name: |device_name|display_name|latitude|longitude|location[ =:]|gps[ =:]|imei|imsi|ssid|password|authorization|bearer |token[ :=]|cookie|address[ :=]|contact[ :=]|dialing|incoming.?call|phone.?number|caller.?id|device.?name|bluetooth.?name|track.?title|album[ :=]|artist[ :=]|metadata[ :=]|@[a-z0-9_.-]+[.][a-z]+|([0-9a-f]{2}:){5}[0-9a-f]{2}|[0-9]{10,}|(^|[^a-z0-9])[a-hj-npr-z0-9]{17}([^a-z0-9]|$)'
+relevant='currentfocus|focusedapp|focus(ed)? window|window focus|wm_(focus|pause|resume)|activity (pause|stop|idle) timeout|com[.]mnsoft[.]navi|widgetupdate|MODE_CHANGED|BTA_MUSIC_SERVICE|Avrcp|AudioFocus|MicomVolumePanel|AndroidRuntime|SecurityException|getTasks|Permission Denial|ivi_mode_broadcast|am_proc_start|am_on_(pause|resume)|HKMC_RadioNA|AudioPath|mode.?manager|modebase|micom(audio|key)|getstreamvolume|setstreamvolume|adjuststreamvolume|HomeSwitcher|Gen5WLauncher|com[.]gen5w[.]launcher|G5RadioArt|AAProjection|Android[ ._-]?Auto|phone.?projection|carplay|projection[.]|hard.?key|steering.?wheel|wheel.?key|key.?event|key.?dispatch|key.?code|key.?input|mode.?key|key.?mode|inputdispatcher|inputreader|audio(flinger|policy|service|track|focus|manager|source)|media(button|server|source|session)|setvolume|volume(change|key|control)|source(change|switch)|change(source|mode)|sirius|sxm|fmradio|radio(service|manager)|usb(host|device|handler)|watchdog| ANR |am_anr|am_crash|am_proc_died|am_kill|am_low_memory|not responding|timed[ -]?out|timeout|binder.*(fail|slow|block|starv)|deadobject|deadlock|fatal exception|lowmemorykiller|outofmemory|skipped [0-9]+ frames|slow dispatch|queue full|underrun'
+filter() {
+    grep -iE "$1" | grep -ivE "$privacy"
+    rc=$?
+    case "$rc" in 0) ;; 1) echo '(no matching lines)' ;; *) echo "Filter failed, code $rc" ;; esac
+}
+# Read a bounded number of headers. No message bodies or complete crash dumps.
+headers() {
+    j=0
+    while [ "$j" -lt 24 ] && IFS= read -r line; do
+        case "$line" in
+            "Process: "*|"PID: "*|"Package: "*) echo "$line" ;;
+        esac
+        j=$((j+1))
+    done
+}
+capture() {
+    b=$1
+    section "logcat $b"
+    # Keep the boot event history. Limit the two noisy buffers on Gen5W.
+    case "$b" in
+        events) set -- ;;
+        *) set -- -t 5000 'SXM65HD:S' 'JNI_Layer:S' 'ModeManager:S' ;;
+    esac
+    ( logcat -d -v time -b "$b" "$@"
+      code=$?
+      if [ "$code" != 0 ] && [ "$code" != 127 ] && [ "$#" -gt 0 ]; then
+          echo "logcat $b retry without options" >&2
+          logcat -d -v time -b "$b"
+          code=$?
+      fi
+      echo "logcat $b exit=$code" >&2
+    ) | grep -ivE 'CHANNEL_ART_vAccessCallback|CHANNEL_OBJECT_bIterator' | filter "$relevant"
+    echo "finished $b"
+}
+{
+    date
+    echo "Uptime seconds: $(cat /proc/uptime)"
+    echo "Android: $(getprop ro.build.version.release)"
+    for cmd in logcat grep printf head tail gzip dumpsys; do
+        if command -v "$cmd" >/dev/null 2>&1; then echo "$cmd available"; else echo "$cmd missing"; fi
+    done
+    section 'Current load and memory'
+    cat /proc/loadavg
+    if echo 'AAProjection timeout' | grep -iE "$relevant" | grep -ivE "$privacy" >/dev/null; then
+        echo 'Filter self-test OK'
+    else
+        echo 'Filter self-test FAILED. No log contents exported.'
+        exit 1
+    fi
+    grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Dirty|Slab|Shmem):' /proc/meminfo
+    # Read the three buffers concurrently, before any slow historical queries.
+    for buf in main system events; do
+        ( capture "$buf" ) > "$OUT/$buf.txt" 2>&1 &
+    done
+    # Read only the launcher's time / uptime / fixed event tokens.
+    # Keep these separate from the phone-number filter in the logcat stream.
+    trace=/data/data/com.gen5w.launcher/files
+    (
+        for file in "$trace/home-events.prev" "$trace/home-events.log"; do
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_request|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
+        done
+    ) > "$OUT/launcher.txt"
+    if [ -s "$OUT/launcher.txt" ]; then
+        echo 'Launcher history: launcher.txt (epoch ms, elapsed ms, event)'
+    else
+        echo 'No readable launcher history'
+    fi
+    # Inspect current input/focus before waiting for logcat on a busy unit.
+    if command -v dumpsys >/dev/null 2>&1; then
+        for svc in input window audio cpuinfo; do
+            section "$svc"
+            ( dumpsys "$svc"; echo "dumpsys $svc exit=$?" ) 2>&1 | filter 'dumpsys .*exit=|timed out|timeout|unknown option|usage:|can.t find|error|unresponsive|input dispatch|dispatch(enabled|frozen|er|ing)|mCurrentFocus|mFocusedApp|mFocusedWindow|focused(application|window)|waiting because|input dispatching timed out|waitCause|waitStartTime|inputTargetWait|recentqueue|keyentry|pending key|last ANR|inboundqueue|pendingevent|waitqueue|outboundqueue|[a-z]+queue:|anr|focus stack|focus requester|audiomode|mMode|mStreamVolume|mute count|STREAM_MUSIC|ringer mode|volume controller|total:|load:|% (TOTAL|[0-9]+/)'
+        done
+    fi
+    if command -v dumpsys >/dev/null 2>&1; then
+        section 'Media broadcast actions in dump order (history may include repeated entries)'
+        # Export only known actions, never the intent extras or receiver payloads.
+        dumpsys activity broadcasts 2>/dev/null | grep -E 'com[.]hkmc[.].*(MODE_CHANGED|widgetupdate)' | while IFS= read -r line; do
+            case "$line" in
+                *com.hkmc.audio.btaudio.widgetupdate*) echo bt_audio.widgetupdate ;;
+                *com.hkmc.sxmradio.widgetupdate*) echo sxmradio.widgetupdate ;;
+                *com.hkmc.radio.widgetupdate*) echo radio.widgetupdate ;;
+                *com.hkmc.gpmaudio.widgetupdate*) echo gpmaudio.widgetupdate ;;
+                *com.hkmc.dipoaudio.widgetupdate*) echo dipoaudio.widgetupdate ;;
+                *com.hkmc.nature_sound.widgetupdate*) echo nature_sound.widgetupdate ;;
+                *com.hkmc.intent.action.MODE_CHANGED*) echo MODE_CHANGED ;;
+                *com.hkmc.request.widgetupdate*) echo request.widgetupdate ;;
+            esac
+        done
+        section 'Launcher version'
+        dumpsys package com.gen5w.launcher 2>/dev/null | grep -E '^[ ]+version(Code|Name)=[0-9.]+([ ]|$)'
+    fi
+    date
+    echo 'END OF LIVE STATE'
+    sync
+    section 'Processes'
+    ps | filter '^(USER|UID)|gen5w|hkmc|hyundai|system_server|mediaserver|projection|sirius|androidauto|nemesis|surfaceflinger|app_process|com[.]android[.](radio|audio|media|bluetooth)'
+    section 'Retained incidents and boots (file names only)'
+    for f in /data/system/dropbox/*anr@* /data/system/dropbox/*crash@* /data/system/dropbox/*watchdog@* /data/system/dropbox/*lowmem@* /data/system/dropbox/SYSTEM_RESTART@* /data/tombstones/tombstone_*; do
+        if [ -f "$f" ]; then echo "${f##*/}"; fi
+    done
+    # Limit the historical boot marker list.
+    (
+        set -- /data/system/dropbox/SYSTEM_BOOT@*
+        while [ "$#" -gt 10 ]; do shift; done
+        for f in "$@"; do
+            if [ -f "$f" ]; then echo "${f##*/}"; fi
+        done
+    )
+    echo 'incident index complete'
+
+    section 'Retained ANR and watchdog process names'
+    for f in /data/system/dropbox/*anr@*.txt* /data/system/dropbox/*watchdog@*.txt*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        echo "${f##*/}"
+        case "$f" in
+            *.txt) headers < "$f" ;;
+            *.txt.gz) if command -v gzip >/dev/null 2>&1; then gzip -dc "$f" 2>/dev/null | headers; fi ;;
+        esac | grep -E '^(Process: [a-zA-Z0-9_.:-]+|PID: [0-9]+|Package: [a-zA-Z0-9_.:-]+( v[0-9]+)?)$'
+    done
+    section 'ANR summaries'
+    for f in /data/anr/traces.txt /data/anr/traces.txt.bak /data/anr/traces.txt.1; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        echo "$f"
+        filter '^----- pid |^Cmd line: |^"main"|^  at (android[.]os[.]Binder|android[.]media|com[.]gen5w|com[.]hkmc|com[.]android[.]server[.](audio|input|media))|^  - waiting to lock' < "$f"
+    done
+    section 'NEMESIS service logs'
+    for base in /data/nemesis /data/local/tmp/nemesis; do
+        for f in "$base"/nemesis.log.1 "$base"/nemesis.log "$base"/logs/*switcher*.log* "$base"/logs/*gen5w.launcher*.log* "$base"/logs/*projection*.log*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in *.log|*.log.1) ;; *) continue ;; esac
+            echo "$f"
+            filter 'HomeSwitcher|G5RadioArt|Gen5WLauncher|gen5w[.]launcher|projection[.]|watchdog|not responding|timed out|timeout|deadlock|fatal exception|killed|exited|restarted' < "$f"
+        done
+    done
+    wait
+    for buf in main system events; do
+        if grep -q "^logcat $buf exit=0" "$OUT/$buf.txt"; then
+            echo "logcat $buf exit=0 ($buf.txt)"
+        else
+            echo "Check $buf.txt for logcat errors"
+        fi
+    done
+    echo 'END OF LIVE LOGS'
+    sync
+    echo 'END OF LOGS'
+    date
+    echo 'END OF SNAPSHOT'
+} >> "$R" 2>&1
+sync
+grep -q '^END OF SNAPSHOT$' "$R" || exit 1
+echo "Saved $R"

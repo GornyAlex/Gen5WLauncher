@@ -52,6 +52,9 @@ public final class HomeBlockReceiver extends BroadcastReceiver {
             return;
         }
         lastHandledElapsedMs = now;
+        LauncherTrace.init(context);
+        LauncherTrace.mark("projection_home");
+        if (!HomeRequests.begin()) return;
 
         try {
             Intent launch = new Intent(context, MainActivity.class);
@@ -61,6 +64,7 @@ public final class HomeBlockReceiver extends BroadcastReceiver {
                     | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             context.startActivity(launch);
         } catch (Throwable t) {
+            HomeRequests.failed();
             Log.w(TAG, "Failed to bring MainActivity to front on HOME_BLOCK: " + t);
         }
     }

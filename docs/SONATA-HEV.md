@@ -1,8 +1,21 @@
-# Sonata Hybrid • RadioArt HEV B5.9
+# Sonata Hybrid • RadioArt HEV B5.10
 
 This development branch starts from DVWburner/Gen5WLauncher v0.6.5 (e459f58). The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
 
 **Source branch for owners and developers.** The upstream downloads linked from the main README do not include these changes. This build shares both the NEMESIS ID `gen5w.launcher` and Android package `com.gen5w.launcher` with the original. Do not install it alongside the original or assume an update signed by another key will work.
+
+## B5.10
+
+NEMESIS 0.6.5.4, Android versionCode 37, versionName 0.6.5. Test build for Gen5W.
+
+- Match widget data, artwork and player controls to the last recognized OEM media mode. The US Sonata logs identify FM1 (2), SXM (13), Bluetooth streaming (54), GPM (116) and Nature Sounds (129). Mode extras and delivery to the app still need verification on hardware. An unknown mode releases the filter. A delayed Bluetooth packet can still affect firmware without mode notifications.
+- Clear a projected card on USB detach while projection is selected, request fresh metadata and suppress late projection updates briefly. USB detach is a heuristic on units with multiple USB devices.
+- Coalesce requests from Themes and the projection Home receiver. Retain the OEM priority check, default Home selection and recovery behavior. Reduce duplicate status and widget requests. Skip hidden Home view updates. Retry an invalid stream 33 volume reading at most once a second while it remains selected. Actual audio commands are unchanged.
+- Record a bounded diagnostic history in two app-private files of up to 48 KiB each. Entries contain epoch milliseconds, elapsed milliseconds and an event code. They include Home, Themes, mode changes, rejected sources, slow IPC, UI delays and delayed key delivery to the launcher. Key values and media metadata are omitted. The app cannot identify a blocked window in another process.
+- While parked, leave the phone paired, unplug the projection adapter, then test MODE through FM, SXM and Bluetooth. Check the Home label, artwork and controls against the audio. Reconnect Android Auto. Check Home, Open Home and the physical volume controls.
+- For diagnosis use the separate USB collector in `usb-sonata-logs` (1.4). It exports launcher.txt and filtered system diagnostics in a new Sonata-Logs-N directory. Collect before restarting if safe. System logs can contain personal data. Review before sharing.
+
+The intermittent hardware key stall remains under investigation. No OEM, Nemesis startup, or projection plug-in changes.
 
 ## B5.9
 

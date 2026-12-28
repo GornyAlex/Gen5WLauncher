@@ -305,6 +305,8 @@ final class PreferredHomeHelper {
         if (target == null) {
             return false;
         }
+        long started = android.os.SystemClock.elapsedRealtime();
+        System.out.println("[HomeSwitcher] bringHome start elapsed=" + started + " custom=" + CUSTOM_HOME.equals(target));
         String[] cmd = new String[] {
                 "/system/bin/am", "start",
                 "-a", Intent.ACTION_MAIN,
@@ -313,6 +315,8 @@ final class PreferredHomeHelper {
                 "--activity-clear-top"
         };
         CommandResult res = runCommandCapture(cmd, 8000L);
+        System.out.println("[HomeSwitcher] bringHome exit=" + res.exitCode
+                + " durationMs=" + (android.os.SystemClock.elapsedRealtime() - started));
         return res.exitCode == 0;
     }
 
