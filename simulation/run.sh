@@ -16,3 +16,5 @@ java -ea -cp "$b/test:$b/service" com.gen5w.launcher.svc.ProjectionWidthTest
 javac --release 8 -cp "$b/classes" -d "$b/switch-test" tests/projection/*.java
 java -ea -cp "$b/switch-test:$b/classes" com.gen5w.launcher.ProjectionSwitchTest
 java -ea -cp "$b/test:$b/classes:$ANDROID_JAR" com.gen5w.launcher.TraceTest "$b"
+java -ea -Djava.awt.headless=true -cp "$b/test:$b/classes:$ANDROID_JAR" com.gen5w.launcher.media.ProjectionSamplesTest "$b"
+java -ea -cp "$b/test:$b/classes:$ANDROID_JAR" com.gen5w.launcher.media.BluetoothControlsTest

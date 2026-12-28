@@ -1,8 +1,18 @@
-# Sonata Hybrid • RadioArt HEV B5.11
+# Sonata Hybrid • RadioArt HEV B5.12
 
 This development branch starts from DVWburner/Gen5WLauncher v0.6.5 (e459f58). The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
 
 **Source branch for owners and developers.** The upstream downloads linked from the main README do not include these changes. This build shares both the NEMESIS ID `gen5w.launcher` and Android package `com.gen5w.launcher` with the original. Do not install it alongside the original or assume an update signed by another key will work.
+
+## B5.12
+
+NEMESIS 0.6.5.6, Android versionCode 39, versionName 0.6.5. Diagnostic build for parked tests.
+
+- Bluetooth Home controls request the legacy BLUETOOTH permission for paired audio. Recover from rejected or stalled profile requests. Send AVRCP on the media worker. When unavailable or explicitly rejected, dispatch one system media key through HomeSwitcher. Do not repeat an ambiguous remote call. Track commands, dispatch outcomes and OEM state changes in launcher.txt. A sent command does not prove that the phone executed it. Test previous, pause, play and next on a local playlist.
+- On accepted Android Auto widget updates, monitor the first 15 minutes per launcher process. Capture up to 24 recent changes in files/aa-art-b512. A new process replaces the previous set on its first accepted AA packet. Compare two tracks on one station and then a different station. Return to Home for each. Collect before restarting. Images may identify listening history. Review before sharing.
+- Use the separate usb-sonata-logs 1.6 package. In Sonata-Logs-N/aa-art/index.csv, packet groups fields and track is a generation number that changes on title or source resets. selected=1 identifies the B5.11 candidate in that packet, not a display acknowledgement. Match aa_art_bound in launcher.txt by epoch_ms. PNGs are downsampled to at most 192 px. Check input_sha256 for encoded bytes and png_sha256 for the exported preview. URI fields are recorded by type only. No extra providers or URLs are opened. No titles, phone names or URI values are written to the sample index. OEM system logs can still contain personal data.
+- Capture is best effort. Limits per packet are 96 keys, two nested Bundle levels, eight changed candidates and 4 MiB of input. Queue overload may skip packets. See queue_drops in the next row. A missing second image cannot rule out a separate proprietary channel.
+- Run simulation/run.sh with the compiled Android and service classes and sh tests/usb-art.sh with the same fresh output directory. The Bluetooth and artwork tests use host doubles. Hardware verification is pending.
 
 ## B5.11
 

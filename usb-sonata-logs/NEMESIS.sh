@@ -16,7 +16,7 @@ while [ "$i" -le 99 ]; do
 done
 [ "$i" -le 99 ] || exit 1
 R="$OUT/report.txt"
-echo 'Gen5W media and buttons snapshot 1.5' > "$R" || exit 1
+echo 'Gen5W media and buttons snapshot 1.6' > "$R" || exit 1
 # No head, tail, sed, awk, printf, or busybox required.
 section() {
     echo
@@ -85,13 +85,36 @@ capture() {
     (
         for file in "$trace/home-events.prev" "$trace/home-events.log"; do
             [ -f "$file" ] && [ ! -L "$file" ] || continue
-            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|start_b511|aa_art_(missing|bytes|bitmap|uri|retry|failed|ready|bound|no_slot)|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_request|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
+            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|start_b511|start_b512|aa_art_(missing|bytes|bitmap|uri|retry|failed|ready|bound|no_slot)|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_(request|play|pause|next|prev|playing|stopped|connected|disconnected|no_adapter|bind_failed|bind_timeout|denied|native_ok|rejected|uncertain|unavailable|key_sent|key_failed)|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
         done
     ) > "$OUT/launcher.txt"
     if [ -s "$OUT/launcher.txt" ]; then
         echo 'Launcher history: launcher.txt (epoch ms, elapsed ms, event)'
     else
         echo 'No readable launcher history'
+    fi
+    # Only copy the fixed diagnostic slot names. Do not follow links or copy other app files.
+    art="$trace/aa-art-b512"
+    if [ -d "$art" ] && [ ! -L "$trace" ] && [ ! -L "$art" ] &&
+       [ -s "$art/index.csv" ] && [ -f "$art/index.csv" ] && [ ! -L "$art/index.csv" ] &&
+       mkdir "$OUT/aa-art"; then
+        if cat "$art/index.csv" > "$OUT/aa-art/index.csv"; then
+            count=0
+            for path in "$art"/art[01][0-9].png "$art"/art2[0-3].png; do
+                [ -f "$path" ] && [ ! -L "$path" ] && [ -s "$path" ] || continue
+                name=${path##*/}
+                if cat "$path" > "$OUT/aa-art/$name"; then
+                    count=$((count+1))
+                else
+                    echo "Image copy failed: $name"
+                fi
+            done
+            echo "Android Auto samples: $count PNG files, aa-art/index.csv"
+        else
+            echo 'Artwork index copy failed'
+        fi
+    else
+        echo 'No readable B5.12 artwork index'
     fi
     # Inspect current input/focus before waiting for logcat on a busy unit.
     if command -v dumpsys >/dev/null 2>&1; then

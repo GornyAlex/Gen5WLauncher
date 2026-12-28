@@ -43,10 +43,16 @@ public class SourceSwitchTest {
         if(!expected.equals(player.getState().sourceId))throw new AssertionError("Expected "+expected+" got "+player.getState().sourceId);
         java.util.List<String> events=android.media.AudioManager.events;
         events.clear();
+        SwitcherClient.keys.clear();
         player.dispatchMediaCommand(ctx,"media_play_pause");
         player.dispatchMediaCommand(ctx,"media_play_pause");
         Handler.flush();
-        if(!events.equals(java.util.Arrays.asList("85/0","85/1","85/0","85/1"))||!SwitcherClient.keys.isEmpty())
+        if ("bt_audio".equals(expected)) {
+            ((ExecutorService)field("remoteCmdExecutor")).submit(()->{}).get(2,TimeUnit.SECONDS);
+            if (!events.isEmpty() || !SwitcherClient.keys.equals(java.util.Arrays.asList("media_play_pause","media_play_pause")))
+                throw new AssertionError("Bluetooth fallback "+events+" "+SwitcherClient.keys);
+            SwitcherClient.keys.clear();
+        } else if(!events.equals(java.util.Arrays.asList("85/0","85/1","85/0","85/1"))||!SwitcherClient.keys.isEmpty())
             throw new AssertionError(expected+" duplicate or wrong route "+events+" "+SwitcherClient.keys);
         events.clear();
     }
