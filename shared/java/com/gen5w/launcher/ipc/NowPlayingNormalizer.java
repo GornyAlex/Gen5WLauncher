@@ -244,7 +244,9 @@ public final class NowPlayingNormalizer {
         String prevTitle = s.title;
         if (hasMaskedField(ex, hasMask, mask, MASK_TITLE, "filename")) {
             s.title = cleanText(optString(ex, "filename"));
-        } else if (!hasMask && ex.containsKey("title")) {
+        } else if ((!hasMask && ex.containsKey("title"))
+                || ("android_auto".equals(nextSourceId)
+                    && hasMaskedField(ex, hasMask, mask, MASK_TITLE, "title"))) {
             s.title = cleanText(optString(ex, "title"));
         }
 

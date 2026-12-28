@@ -50,6 +50,32 @@ public class SourceSwitchTest {
             throw new AssertionError(expected+" duplicate or wrong route "+events+" "+SwitcherClient.keys);
         events.clear();
     }
+    void checkProjectionCover() throws Exception {
+        final String mode = "com.hkmc.mode.EXTRA_MODE_TYPE";
+        send(MediaSelection.MODE,mode,54);
+        send(AA,"title","First","artwork_raw_image",new byte[]{84,84},"update_key",4);
+        send(MediaSelection.MODE,mode,116);
+        awaitDecodes(); Handler.flush(); expect("android_auto",84);
+        send(AA,"audio_current_time",1234,"artwork_raw_image",null,"update_key",8);
+        expect("android_auto",84);
+        send(AA,"title","Second"); expect("android_auto",0);
+        android.os.Bundle meta = new android.os.Bundle();
+        meta.put("albumArt",android.graphics.Bitmap.createBitmap(640,320,android.graphics.Bitmap.Config.ARGB_8888));
+        send(AA,"metadata",meta); awaitDecodes(); Handler.flush(); expect("android_auto",320);
+        send(AA,"artwork_raw_image",new byte[0]); expect("android_auto",320);
+        send(AA,"album_art",new byte[]{0,0}); awaitDecodes(); Handler.flush(); expect("android_auto",320);
+        send(AA,"title","Third","album_art",new byte[]{71,72}); awaitDecodes();
+        send(AA,"title","Fourth","artwork_raw_image",new byte[]{77,78}); awaitDecodes();
+        Handler.flush(); expect("android_auto",77);
+        send(AA,"title","Fifth","artwork_raw_image",new byte[]{73,73}); awaitDecodes();
+        send(MediaSelection.DETACH); Handler.tick(); expect("none",0);
+        send(MediaSelection.ATTACH);
+        send(MediaSelection.MODE,mode,13);
+        send(AA,"title","Late","album_art",new byte[]{81,81}); awaitDecodes(); Handler.flush();
+        expect("sxm",0);
+        System.out.println("B5.11 Android Auto artwork: early, mask, nested Bitmap, tick, bad data, new title, late callback, detach and XM OK");
+    }
+
     void checkModeRouting() throws Exception {
         final String mode = "com.hkmc.mode.EXTRA_MODE_TYPE";
         final String bt = "com.hkmc.audio.btaudio.widgetupdate";
@@ -174,6 +200,7 @@ public class SourceSwitchTest {
             checkRadio();
             System.out.println("AM mute, Android Auto / USB / CarPlay / BT media fallback OK");
             checkModeRouting();
+            checkProjectionCover();
             System.out.println("Passed 12 controller checks including SXM arrows: Android Auto / FM HD1 / FM / SiriusXM / Android Auto and delayed results");
         } finally {player.release();}
     }

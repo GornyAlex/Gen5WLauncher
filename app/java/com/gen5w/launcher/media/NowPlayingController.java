@@ -429,6 +429,8 @@ public final class NowPlayingController {
                 if (generation == refreshSequence && receiverRegistered) requestWidgetUpdate();
             }, 300L);
         }
+        boolean newTrack = !currentState.title.isEmpty() && !currentState.title.equals(currentState.sourceLabel)
+                && !next.title.isEmpty() && !currentState.title.equals(next.title);
         boolean sourceChanged = !currentState.sourceId.equals(next.sourceId)
                 || !currentState.sourceLabel.equals(next.sourceLabel);
         if (sourceChanged) {
@@ -447,6 +449,10 @@ public final class NowPlayingController {
             ensureRemoteSlotBound(remoteSlots.get(next.sourceId));
         }
 
+        if (ProjectionArt.ACTION.equals(action) && "android_auto".equals(next.sourceId)) {
+            updateProjectionArt(extrasMap, newTrack && !sourceChanged);
+            return;
+        }
         if ("nature_sound".equals(next.sourceId)) {
             updateNature(action,extrasMap);
             return;
@@ -569,7 +575,78 @@ public final class NowPlayingController {
         return out;
     }
 
+    private ProjectionArt projectionArt;
+    private boolean projectionRetried;
+    private boolean projectionMissingLogged;
+    private int projectionTrack;
+
+    private void updateProjectionArt(Map<String,Object> data, boolean newTrack) {
+        if (newTrack) resetArtwork();
+        // GPM can include art without the ARTWORK bit and can send empty
+        // placeholders on subsequent time ticks. Keep a successful same-track cover.
+        ProjectionArt art = ProjectionArt.find(data);
+        currentState = currentState.copy();
+        currentState.hasArtwork = currentAlbumArt != null;
+        currentState.artworkRawBytes = null;
+        currentState.artworkUri = "";
+        notifyListener();
+        if (art == null) {
+            if (currentAlbumArt == null && projectionArt == null && !projectionMissingLogged) {
+                projectionMissingLogged = true;
+                LauncherTrace.mark("aa_art_missing");
+                retryProjectionArt();
+            }
+            return;
+        }
+        if (projectionArt != null && (projectionArt.value.equals(art.value)
+                || (art.value instanceof byte[] && projectionArt.value instanceof byte[]
+                && Arrays.equals((byte[])projectionArt.value,(byte[])art.value)))) return;
+        projectionArt = art;
+        LauncherTrace.mark("aa_art_" + art.kind);
+        int sequence = ++artworkDecodeSeq;
+        artDecodeExecutor.execute(() -> {
+            if (sequence != artworkDecodeSeq || released) return;
+            Bitmap image;
+            try {
+                image = art.value instanceof String ? decodeUriBitmapSafe((String)art.value) : art.decode();
+            } catch (RuntimeException | OutOfMemoryError e) {
+                image = null;
+            }
+            final Bitmap result = image;
+            mainHandler.post(() -> {
+                if (released || sequence != artworkDecodeSeq || !"android_auto".equals(currentState.sourceId)) return;
+                if (result == null) {
+                    LauncherTrace.mark("aa_art_failed");
+                    retryProjectionArt();
+                    return;
+                }
+                currentAlbumArt = result;
+                currentState = currentState.copy();
+                currentState.hasArtwork = true;
+                LauncherTrace.mark("aa_art_ready");
+                notifyListener();
+            });
+        });
+    }
+
+    private void retryProjectionArt() {
+        if (projectionRetried || !receiverRegistered || currentAlbumArt != null) return;
+        projectionRetried = true;
+        int track = projectionTrack;
+        mainHandler.postDelayed(() -> {
+            if (released || track != projectionTrack || currentAlbumArt != null
+                    || !"android_auto".equals(currentState.sourceId)) return;
+            projectionArt = null;
+            LauncherTrace.mark("aa_art_retry");
+            requestWidgetUpdate();
+        }, 950L);
+    }
+
     private void resetArtwork() {
+        projectionTrack++;
+        projectionArt = null;
+        projectionRetried = false;
+        projectionMissingLogged = false;
         lastArtworkHash = lastArtworkLen = 0;
         lastArtworkUri = "";
         artworkDecodeSeq++;

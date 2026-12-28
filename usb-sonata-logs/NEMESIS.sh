@@ -16,7 +16,7 @@ while [ "$i" -le 99 ]; do
 done
 [ "$i" -le 99 ] || exit 1
 R="$OUT/report.txt"
-echo 'Gen5W media and buttons snapshot 1.4' > "$R" || exit 1
+echo 'Gen5W media and buttons snapshot 1.5' > "$R" || exit 1
 # No head, tail, sed, awk, printf, or busybox required.
 section() {
     echo
@@ -85,7 +85,7 @@ capture() {
     (
         for file in "$trace/home-events.prev" "$trace/home-events.log"; do
             [ -f "$file" ] && [ ! -L "$file" ] || continue
-            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_request|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
+            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|start_b511|aa_art_(missing|bytes|bitmap|uri|retry|failed|ready|bound|no_slot)|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_request|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
         done
     ) > "$OUT/launcher.txt"
     if [ -s "$OUT/launcher.txt" ]; then
@@ -95,6 +95,30 @@ capture() {
     fi
     # Inspect current input/focus before waiting for logcat on a busy unit.
     if command -v dumpsys >/dev/null 2>&1; then
+        # Keep historical window state separate from the current window list.
+        # Only emit short, fixed identifiers for the named components.
+        section 'Last window ANR only'
+        dumpsys window lastanr 2>/dev/null | while IFS= read -r line; do
+            case "$line" in
+                *"ANR time:"*|*"Waiting because no window has focus"*) echo "$line" ;;
+                *"mFocusedApp="*|*"mCurrentFocus="*|*"Application at fault:"*|*"Window at fault:"*)
+                    case "$line" in
+                        *"mFocusedApp="*) label=focused_app ;;
+                        *"mCurrentFocus="*) label=focused_window ;;
+                        *) label=reported_target ;;
+                    esac
+                    case "$line" in
+                        *com.gen5w.launcher*ThemeManagerActivity*) echo "$label=themes" ;;
+                        *com.gen5w.launcher*MainActivity*) echo "$label=home" ;;
+                        *com.google.android.projection.sink*) echo "$label=android_auto" ;;
+                        *com.mnsoft.navi*) echo "$label=navigation" ;;
+                        *com.nemesis.manager*) echo "$label=nemesis" ;;
+                        *com.daudio.av.app.btaudio*) echo "$label=bluetooth" ;;
+                        *"=null"*) echo "$label=none" ;;
+                        *) echo "$label=other" ;;
+                    esac ;;
+            esac
+        done
         for svc in input window audio cpuinfo; do
             section "$svc"
             ( dumpsys "$svc"; echo "dumpsys $svc exit=$?" ) 2>&1 | filter 'dumpsys .*exit=|timed out|timeout|unknown option|usage:|can.t find|error|unresponsive|input dispatch|dispatch(enabled|frozen|er|ing)|mCurrentFocus|mFocusedApp|mFocusedWindow|focused(application|window)|waiting because|input dispatching timed out|waitCause|waitStartTime|inputTargetWait|recentqueue|keyentry|pending key|last ANR|inboundqueue|pendingevent|waitqueue|outboundqueue|[a-z]+queue:|anr|focus stack|focus requester|audiomode|mMode|mStreamVolume|mute count|STREAM_MUSIC|ringer mode|volume controller|total:|load:|% (TOTAL|[0-9]+/)'

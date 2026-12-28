@@ -23,7 +23,7 @@ final class MediaSelection {
     private String disconnected = "";
     private long detachedAt;
     private boolean refresh;
-    // Keep a single early tuner packet briefly in memory. Some units send it
+    // Keep a single early tuner or Android Auto packet briefly in memory. Some units send it
     // just before MODE_CHANGED. Never use old station data as a fallback.
     private Map<String,Object> early;
     private String earlyKey, earlyAction;
@@ -169,7 +169,8 @@ final class MediaSelection {
                 && now >= bluetoothRequestUntil && (now < tunerGuardUntil || !next.playing
                 || next.title.isEmpty() || Boolean.FALSE.equals(data.get("valid_media")));
         if (stale || background || passive) {
-            if (background && ("com.hkmc.radio.widgetupdate".equals(action)
+            if (background && !stale && (ProjectionArt.ACTION.equals(action)
+                    || "com.hkmc.radio.widgetupdate".equals(action)
                     || "com.hkmc.sxmradio.widgetupdate".equals(action))) {
                 early = data;
                 earlyAction = action;

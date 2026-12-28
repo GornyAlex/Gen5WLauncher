@@ -1,8 +1,16 @@
-# Sonata Hybrid • RadioArt HEV B5.10
+# Sonata Hybrid • RadioArt HEV B5.11
 
 This development branch starts from DVWburner/Gen5WLauncher v0.6.5 (e459f58). The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
 
 **Source branch for owners and developers.** The upstream downloads linked from the main README do not include these changes. This build shares both the NEMESIS ID `gen5w.launcher` and Android package `com.gen5w.launcher` with the original. Do not install it alongside the original or assume an update signed by another key will work.
+
+## B5.11
+
+NEMESIS 0.6.5.5, Android versionCode 38, versionName 0.6.5.
+
+Android Auto artwork can arrive as a byte array, a bitmap or a local URI. Retain valid art across partial time updates, accept a supported cover in a nested bundle and discard obsolete decode callbacks. A missing or failed cover can trigger one delayed widget refresh. The actual payload from the head unit still needs to be checked. Diagnostics 1.5 exports aa_art events, including ready and bound. Binding does not guarantee visibility on a specific theme.
+
+The Android input report recorded a missing window focus and 31 queued events. Disable the separate Nemesis auto-launch entry for Gen5W Themes for a controlled test. Keep the default Home and HomeSwitcher. The package does not alter this setting or claim to fix the focus stall.
 
 ## B5.10
 

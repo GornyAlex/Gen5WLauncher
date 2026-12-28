@@ -246,6 +246,8 @@ public final class LayoutEngine {
             for (TextView tv : clockDates) setTextIfChanged(tv, d);
         }
 
+        public boolean hasAlbumArtSlot() { return !albumArts.isEmpty(); }
+
         public void updateNowPlayingArt(Bitmap art) {
             for (AlbumArtView v : albumArts) {
                 v.setAlbumArt(art);

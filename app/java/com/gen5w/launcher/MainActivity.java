@@ -170,12 +170,23 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
             @Override
             public void onNowPlayingUpdated(NowPlayingNormalizer.State state, android.graphics.Bitmap albumArt) {
                 if (resumed && bindings != null) {
-                    bindings.updateNowPlayingArt(albumArt);
+                    bindPlayerArt(state, albumArt);
                     bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
                 }
             }
         });
         // Register and request the initial widget once, from onResume.
+    }
+
+    private java.lang.ref.WeakReference<android.graphics.Bitmap> lastBoundCover =
+            new java.lang.ref.WeakReference<>(null);
+
+    private void bindPlayerArt(NowPlayingNormalizer.State state, android.graphics.Bitmap image) {
+        bindings.updateNowPlayingArt(image);
+        if (image != null && image != lastBoundCover.get() && "android_auto".equals(state.sourceId)) {
+            lastBoundCover = new java.lang.ref.WeakReference<>(image);
+            LauncherTrace.mark(bindings.hasAlbumArtSlot() ? "aa_art_bound" : "aa_art_no_slot");
+        }
     }
 
     void returnToHomePage() {
@@ -210,7 +221,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         refreshProjection();
         if (nowPlaying != null) {
             if (bindings != null) {
-                bindings.updateNowPlayingArt(nowPlaying.getAlbumArt());
+                bindPlayerArt(nowPlaying.getState(), nowPlaying.getAlbumArt());
                 bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
             }
             nowPlaying.start();
@@ -420,7 +431,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
             bindings.setAnimationsActive(resumed && "none".equals(resolveActiveOverlayName()));
             bindings.updateClock();
             if (nowPlaying != null) {
-                bindings.updateNowPlayingArt(nowPlaying.getAlbumArt());
+                bindPlayerArt(nowPlaying.getState(), nowPlaying.getAlbumArt());
             }
             bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
             bindings.updateSwitcher(latestSwitcherStatus);
@@ -543,7 +554,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         }
         if ("sxm_info".equals(t)){
             if (nowPlaying!=null && nowPlaying.showNatureInfo(this)) return;
-            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.10")
+            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.11")
                 .setMessage(nowPlaying==null?"Player inactive":quietInfo+nowPlaying.satelliteDiagnostics())
                 .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
                 .setPositiveButton("OK",null).show();
