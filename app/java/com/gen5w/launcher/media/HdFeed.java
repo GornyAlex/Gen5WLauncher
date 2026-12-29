@@ -7,12 +7,20 @@ public final class HdFeed implements RadioFeed {
     private HDRadioManager manager;
     private HDRadioListener listener;
 
-    public void open(android.content.Context ctx) { manager = new HDRadioManager(ctx); }
+    @Override
+    public void open(android.content.Context ctx) {
+        manager = new HDRadioManager(ctx);
+    }
 
+    @Override
     public void listen(final Station station, final Sink sink) {
-        listener = new HDRadioListener() {
-            @Override public void onHDRadioID3AlbumArtReceived(byte[] data, String name) {
-                if (data == null || data.length == 0) { sink.status("HD empty frame"); return; }
+        HDRadioListener l = new HDRadioListener() {
+            @Override
+            public void onHDRadioID3AlbumArtReceived(byte[] data, String name) {
+                if (data == null || data.length == 0) {
+                    sink.status("HD empty frame");
+                    return;
+                }
                 if (name == null || name.isEmpty()) {
                     sink.image(Station.ALBUM, data, null, "hd-album");
                 } else if (station.matchesFile(name)) {
@@ -22,13 +30,29 @@ public final class HdFeed implements RadioFeed {
                 }
             }
         };
-        manager.addListener(listener);
+        listener = l;
+        try {
+            manager.addListener(l);
+        } catch (RuntimeException e) {
+            listener = null;
+            throw e;
+        } catch (LinkageError e) {
+            listener = null;
+            throw e;
+        }
     }
 
-    public void request() { manager.requestHDAlbumArt(); }
+    @Override
+    public void request() {
+        manager.requestHDAlbumArt();
+    }
+
+    @Override
     public void detach() {
         HDRadioListener old = listener;
         listener = null;
-        if (old != null) manager.removeListener(old);
+        if (old != null && manager != null) {
+            manager.removeListener(old);
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.gen5w.launcher;
 
+import com.android.launcher3.view.Launcher;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -53,11 +55,10 @@ public final class HomeBlockReceiver extends BroadcastReceiver {
         }
         lastHandledElapsedMs = now;
         LauncherTrace.init(context);
-        LauncherTrace.mark("projection_home");
         if (!HomeRequests.begin()) return;
 
         try {
-            Intent launch = new Intent(context, MainActivity.class);
+            Intent launch = new Intent(context, Launcher.class);
             launch.setAction(Intent.ACTION_MAIN);
             launch.addCategory(Intent.CATEGORY_HOME);
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK

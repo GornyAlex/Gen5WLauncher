@@ -8,22 +8,25 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.view.KeyEvent;
-import com.gen5w.launcher.LauncherTrace;
 import dalvik.system.PathClassLoader;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Bluetooth Audio only. OEM interface names and key semantics documented by
- * Jacob Pantuso's ccnc-gen5w CarMedia (20e6562). See docs/SONATA-HEV.md.
+ * Jacob Pantuso's ccnc-gen5w CarMedia (20e6562). See docs/ccnc-gen5w-LICENSE.txt.
  * No synthetic touchscreen events, mode changes or media app launches.
  */
 final class Gen5wBluetooth {
     private static final String API = "com.broadcom.bt.avrcp.IBluetoothAvrcpController";
-    private static final int BT_MODE = 54, TOGGLE = 3, SEEK_NEXT = 225, SEEK_PREVIOUS = 226;
-    // US Sonata ModeKeyDispatcher trace: CHANNEL_UP 166, device 5.
-    private static final int CHANNEL_UP = 166, CHANNEL_DOWN = 167;
+    private static final int BT_MODE = 54;
+    private static final int TOGGLE = 3;
+    private static final int SEEK_NEXT = 225;
+    private static final int SEEK_PREVIOUS = 226;
+    private static final int PANEL = 1;
+
     private final Context app;
     private final Handler main;
     private volatile Link current;
@@ -31,25 +34,35 @@ final class Gen5wBluetooth {
     // The mode manager and reflective lookups are confined to the media worker.
     private Object manager;
     private Method readMode;
+    private boolean modeUnavailable;
     private ClassLoader broadcom;
+    private boolean broadcomUnavailable;
 
-    Gen5wBluetooth(Context context, Handler handler) { app = context; main = handler; }
+    Gen5wBluetooth(Context context, Handler handler) {
+        this.app = context;
+        this.main = handler;
+    }
 
-    interface Guard { boolean active(); }
+    interface Guard {
+        boolean active();
+    }
 
     private final class Link implements ServiceConnection {
         final CountDownLatch ready = new CountDownLatch(1);
         volatile IBinder binder;
 
-        @Override public void onServiceConnected(ComponentName name, IBinder service) {
-            if (current != this) return;
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            if (current != this) {
+                return;
+            }
             binder = service;
             ready.countDown();
-            LauncherTrace.mark("bt_oem_connected");
         }
-        @Override public void onServiceDisconnected(ComponentName name) {
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
             if (current == this) {
-                LauncherTrace.mark("bt_oem_lost");
                 close();
             }
         }
@@ -57,36 +70,42 @@ final class Gen5wBluetooth {
 
     // Called on entry into Bluetooth Audio and on a tap, never on periodic ticks.
     boolean prepare() {
+        if (app == null) {
+            return false;
+        }
         Link previous = current;
         if (previous != null) {
-            if (previous.binder == null || previous.binder.isBinderAlive()) return true;
+            if (previous.binder == null || previous.binder.isBinderAlive()) {
+                return true;
+            }
             close();
         }
         long now = SystemClock.elapsedRealtime();
-        if (now < nextBind) return false;
+        if (now < nextBind) {
+            return false;
+        }
         nextBind = now + 3000L;
-        Link link = new Link();
+        final Link link = new Link();
         current = link;
         boolean bound = false;
         try {
             Intent request = new Intent(API);
             request.setPackage("com.android.bluetooth");
             bound = app.bindService(request, link, Context.BIND_AUTO_CREATE);
-            LauncherTrace.mark(bound ? "bt_oem_bind" : "bt_oem_missing");
-        } catch (SecurityException denied) {
-            LauncherTrace.mark("bt_oem_denied");
         } catch (RuntimeException | LinkageError unavailable) {
-            LauncherTrace.mark("bt_oem_missing");
+            // Some firmware only exposes the profile proxy.
         }
         if (!bound) {
             current = null;
             link.ready.countDown();
             return false;
         }
-        main.postDelayed(() -> {
-            if (current == link && link.binder == null) {
-                LauncherTrace.mark("bt_oem_timeout");
-                close();
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (current == link && link.binder == null) {
+                    close();
+                }
             }
         }, 2000L);
         return true;
@@ -95,17 +114,34 @@ final class Gen5wBluetooth {
     void close() {
         Link link = current;
         current = null;
-        nextBind = 0;
-        if (link == null) return;
+        nextBind = 0L;
+        if (link == null) {
+            return;
+        }
         link.ready.countDown();
-        try { app.unbindService(link); } catch (RuntimeException ignored) { }
+        try {
+            if (app != null) {
+                app.unbindService(link);
+            }
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private Object modeManager() throws Exception {
+        if (modeUnavailable) {
+            return null;
+        }
         if (manager == null) {
-            Class<?> type = Class.forName("com.hkmc.mode.ModeManager");
-            readMode = type.getMethod("getCurrentMode");
-            manager = type.getConstructor(Context.class).newInstance(app);
+            try {
+                Class<?> type = Class.forName("com.hkmc.mode.ModeManager");
+                Method getter = type.getMethod("getCurrentMode");
+                Object instance = type.getConstructor(Context.class).newInstance(app);
+                readMode = getter;
+                manager = instance;
+            } catch (ClassNotFoundException | NoSuchMethodException | LinkageError unavailable) {
+                modeUnavailable = true;
+                return null;
+            }
         }
         return manager;
     }
@@ -113,60 +149,94 @@ final class Gen5wBluetooth {
     private int mode() {
         try {
             Object target = modeManager();
-            return ((Number) readMode.invoke(target)).intValue();
-        } catch (Exception | LinkageError unsupported) { return -1; }
+            if (target == null || readMode == null) {
+                return -1;
+            }
+            Object result = readMode.invoke(target);
+            return result instanceof Number ? ((Number) result).intValue() : -1;
+        } catch (Exception | LinkageError unsupported) {
+            return -1;
+        }
+    }
+
+    boolean modeAllowsBluetooth() {
+        int currentMode = mode();
+        return currentMode < 0 || currentMode == BT_MODE;
     }
 
     // A true return consumes a tap, including an uncertain result after dispatch.
-    // Only a failure before dispatch may take the compatibility path.
-    boolean send(boolean toggle, boolean next, boolean wheel, Guard guard) {
-        if (!guard.active()) return true;
-        if (toggle) return toggle(guard);
+    // Only missing APIs and explicit rejection permit fallback.
+    boolean send(boolean toggle, boolean next, Guard guard) {
+        return send(toggle, next, guard, false);
+    }
+
+    boolean send(boolean toggle, boolean next, Guard guard, boolean wheel) {
+        if (guard == null || !guard.active()) {
+            return true;
+        }
+        if (toggle) {
+            return toggle(guard);
+        }
         int mode = mode();
+        if (mode >= 0 && mode != BT_MODE) {
+            return true;
+        }
         if (mode < 0) {
-            LauncherTrace.mark("bt_seek_missing");
             return false;
         }
-        if (mode != BT_MODE || !guard.active()) {
-            LauncherTrace.mark("bt_wrong_mode");
+        Object target = manager;
+        if (target == null) {
+            return false;
+        }
+        if (!guard.active()) {
             return true;
         }
         Method seek;
         try {
-            seek = manager.getClass().getMethod("handleKeyForService",
+            seek = target.getClass().getMethod("handleKeyForService",
                     int.class, int.class, int.class, int.class, int.class, boolean.class);
         } catch (Exception | LinkageError unsupported) {
-            LauncherTrace.mark("bt_seek_missing");
             return false;
         }
-        if (!guard.active()) return true;
-        int device = wheel ? 5 : 1;
-        int key = wheel ? (next ? CHANNEL_UP : CHANNEL_DOWN) : (next ? SEEK_NEXT : SEEK_PREVIOUS);
+        if (!guard.active()) {
+            return true;
+        }
+        // Long-press only. Sonata steering wheel sends CHANNEL_UP/DOWN from device 5.
+        int key = wheel ? (next ? 166 : 167) : (next ? SEEK_NEXT : SEEK_PREVIOUS);
+        int device = wheel ? 5 : PANEL;
         try {
             // Always release the same key. Never issue the alternative route as well.
             try {
-                seek.invoke(manager, KeyEvent.ACTION_DOWN, key, 0, device, 0, false);
+                seek.invoke(target, Integer.valueOf(KeyEvent.ACTION_DOWN), Integer.valueOf(key),
+                        Integer.valueOf(0), Integer.valueOf(device), Integer.valueOf(0), Boolean.FALSE);
             } finally {
-                seek.invoke(manager, KeyEvent.ACTION_UP, key, 0, device, 0, false);
+                seek.invoke(target, Integer.valueOf(KeyEvent.ACTION_UP), Integer.valueOf(key),
+                        Integer.valueOf(0), Integer.valueOf(device), Integer.valueOf(0), Boolean.FALSE);
             }
-            if (wheel) LauncherTrace.mark(next ? "bt_wheel_up" : "bt_wheel_down");
-            else LauncherTrace.mark(next ? "bt_seek_next" : "bt_seek_prev");
         } catch (Exception | LinkageError failed) {
-            LauncherTrace.mark("bt_seek_error");
+            // The key may already have reached the player.
         }
         return true;
     }
 
     private ClassLoader library() throws ClassNotFoundException {
+        if (broadcomUnavailable) {
+            throw new ClassNotFoundException(API);
+        }
         if (broadcom == null) {
             ClassLoader parent = Gen5wBluetooth.class.getClassLoader();
             try {
                 Class.forName(API, false, parent);
                 broadcom = parent;
             } catch (ClassNotFoundException absent) {
-                ClassLoader loader = new PathClassLoader("/system/framework/com.broadcom.bt.jar", parent);
-                Class.forName(API, false, loader);
-                broadcom = loader;
+                try {
+                    ClassLoader loader = new PathClassLoader("/system/framework/com.broadcom.bt.jar", parent);
+                    Class.forName(API, false, loader);
+                    broadcom = loader;
+                } catch (ClassNotFoundException | LinkageError missing) {
+                    broadcomUnavailable = true;
+                    throw new ClassNotFoundException(API, missing);
+                }
             }
         }
         return broadcom;
@@ -174,19 +244,25 @@ final class Gen5wBluetooth {
 
     private boolean toggle(Guard guard) {
         Link link = current;
-        if (link == null) return false;
+        if (link == null) {
+            return false;
+        }
         try {
-            if (!link.ready.await(700, TimeUnit.MILLISECONDS)) {
-                LauncherTrace.mark("bt_oem_wait");
-                return false;
-            }
+            link.ready.await(700L, TimeUnit.MILLISECONDS);
         } catch (InterruptedException closed) {
             Thread.currentThread().interrupt();
             return true;
         }
-        if (current != link || !guard.active()) return true;
+        if (!modeAllowsBluetooth() || !guard.active()) {
+            return true;
+        }
+        if (current != link) {
+            return false;
+        }
         IBinder binder = link.binder;
-        if (binder == null || !binder.isBinderAlive()) return false;
+        if (binder == null || !binder.isBinderAlive()) {
+            return false;
+        }
         Method method;
         Object remote;
         try {
@@ -194,24 +270,25 @@ final class Gen5wBluetooth {
             Class<?> stub = Class.forName(API + "$Stub", true, loader);
             remote = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
             method = Class.forName(API, false, loader).getMethod("sendBTAudioCommand", int.class, int.class);
-            if (remote == null) throw new IllegalStateException();
+            if (remote == null) {
+                throw new IllegalStateException();
+            }
         } catch (Exception | LinkageError unsupported) {
-            LauncherTrace.mark("bt_oem_api_missing");
             return false;
         }
-        int currentMode = mode();
-        if (currentMode >= 0 && currentMode != BT_MODE) {
-            LauncherTrace.mark("bt_wrong_mode");
+        if (current != link || !guard.active()) {
             return true;
         }
-        if (current != link || !guard.active()) return true;
         try {
             // Toggle the actual player. A delayed widget state cannot reverse the requested action.
-            Object reply = method.invoke(remote, TOGGLE, 0);
-            LauncherTrace.mark(Boolean.FALSE.equals(reply) ? "bt_oem_rejected" : "bt_oem_toggle");
+            return !Boolean.FALSE.equals(method.invoke(remote, Integer.valueOf(TOGGLE), Integer.valueOf(0)));
+        } catch (InvocationTargetException failure) {
+            if (failure.getCause() instanceof SecurityException) {
+                return false;
+            }
+            return true; // A lost reply does not mean the toggle failed.
         } catch (Exception | LinkageError error) {
-            LauncherTrace.mark("bt_oem_error");
+            return true; // A lost reply does not mean the toggle failed.
         }
-        return true;
     }
 }

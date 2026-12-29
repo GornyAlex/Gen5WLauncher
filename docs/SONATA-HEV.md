@@ -1,6 +1,19 @@
-# Sonata Hybrid • RadioArt HEV B5.13
+# Sonata Hybrid • RadioArt HEV B5.14
 
-This development branch starts from DVWburner/Gen5WLauncher v0.6.5 (e459f58). The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
+B5.14 merges [Gen5WLauncher v0.6.8](https://github.com/DVWburner/Gen5WLauncher/releases/tag/v0.6.8) (f02bd59) with the B5.13 Sonata branch. The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
+
+## B5.14
+
+NEMESIS 0.6.8.1, Android versionCode 41. Requires NEMESIS 1.18 or later. The signed USB build uses the same signing identity as B5.13. A clean installation on another head unit has not been verified.
+
+- Use the upstream Home activity, day/night behavior, live map integration and radio, Bluetooth, projection and Quiet Mode controllers. The official Android Auto Home Map component is included with its upstream defaults.
+- Add the Sonata Quiet Mode shortcut on Apps 2 and Phone Projection Full Screen in Setup. Both use the upstream controllers. Change projection settings in PARK while stationary, then reconnect the phone.
+- Preserve the Sonata grid icon and the separate Setup panel. Suppress duplicate Home requests, keep bounded timing logs and avoid repainting media while Home is paused.
+- Filter stale widget events during source changes and USB disconnects. Try additional Android Auto artwork fields, ignore obsolete decodes and support local nature artwork overrides. Home can still show a station logo if that is all the head unit provides. B5.14 no longer writes diagnostic album thumbnails to disk.
+- Long-press Bluetooth previous or next for the Sonata steering wheel route. Use Restore audio only if radio audio remains muted, after lowering the volume and confirming the prompt.
+- Validation covers host simulations and package checks. Verify on the head unit before treating this build as a replacement for B5.13. CarPlay has not been road-tested.
+
+## Earlier builds
 
 **Source branch for owners and developers.** The upstream downloads linked from the main README do not include these changes. This build shares both the NEMESIS ID `gen5w.launcher` and Android package `com.gen5w.launcher` with the original. Do not install it alongside the original or assume an update signed by another key will work.
 

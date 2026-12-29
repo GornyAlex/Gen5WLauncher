@@ -161,7 +161,10 @@ public final class TelemetryModel {
         if ("gear_park".equals(k)) return "gear.park";
         if ("driving_restricted".equals(k)) return "driving.restricted";
         if ("hv.battery_temp_min_f".equals(k) || "hv.battery_temp_min_c".equals(k)) return "hv.battery_temp_min";
-        if ("speed_mph".equals(k) || "speed_kmh".equals(k)) return "speed";
+        if ("engine.oil_temp_f".equals(k) || "engine.oil_temp_c".equals(k)) return "engine.oil_temp";
+        if ("engine.coolant_temp_f".equals(k) || "engine.coolant_temp_c".equals(k)) return "engine.coolant_temp";
+        if ("fuel_range".equals(k) || "fuel.range_mi".equals(k) || "fuel.range_km".equals(k)) return "fuel.range";
+        if ("speed_mph".equals(k) || "speed_kmh".equals(k) || "car.speed".equals(k)) return "speed";
         if ("odometer_mi".equals(k) || "odometer_km".equals(k)) return "odometer";
         if ("media_title".equals(k)) return "media.title";
         if ("media_artist".equals(k)) return "media.artist";
@@ -173,6 +176,9 @@ public final class TelemetryModel {
         if ("media_duration".equals(k)) return "media.duration";
         if ("media_progress".equals(k)) return "media.progress";
         if ("media_art".equals(k)) return "media.art";
+        if ("map_active".equals(k)) return "map.active";
+        if ("map_source".equals(k)) return "map.source";
+        if ("car_day_mode".equals(k)) return "car.day_mode";
         return k;
     }
 
@@ -181,7 +187,11 @@ public final class TelemetryModel {
         if (keys != null) {
             for (String raw : keys) {
                 String k = canonicalKey(raw);
-                if (!"gear_speed".equals(k) && !k.startsWith("media.") && VehicleQueryClient.isValidKey(k)) {
+                if (!"gear_speed".equals(k)
+                        && !k.startsWith("media.")
+                        && !k.startsWith("map.")
+                        && !"car.day_mode".equals(k)
+                        && VehicleQueryClient.isValidKey(k)) {
                     extraKeys.add(k);
                     if (k.startsWith("tyre.") && k.endsWith("_psi")) {
                         extraKeys.add(k.substring(0, k.length() - 4) + "_status");
@@ -214,7 +224,10 @@ public final class TelemetryModel {
         fastOut.add("gear.park");
         for (String fk : new String[] {
                 "pedal.accel", "brake.pressure", "steering.angle",
-                "moving", "wheel_heat", "defogger", "driving.restricted"
+                "moving", "wheel_heat", "defogger", "driving.restricted",
+                "engine.rpm", "engine.boost_psi", "engine.power_hp", "engine.torque_lbft",
+                "engine.g_long", "engine.g_lat", "engine.drive_mode",
+                "engine.raw_power_hex", "engine.raw_gforce_hex"
         }) {
             if (extraSnap.contains(fk) && !fastOut.contains(fk)) {
                 fastOut.add(fk);
@@ -389,9 +402,12 @@ public final class TelemetryModel {
                 switcherEverSucceeded = true;
                 switcherConsecutiveMisses = 0;
                 HybridEconomy.clear(mergedValues);
+                IceEngineNormalizer.clearIceKeys(mergedValues);
                 mergedValues.remove("audio.muted");
                 mergeValidReadingsLocked(mergedValues, cached.values);
-                if(managerMute!=null)mergedValues.put("audio.muted",managerMute?"1":"0");
+                if (managerMute != null) {
+                    mergedValues.put("audio.muted", managerMute.booleanValue() ? "1" : "0");
+                }
                 return maybeBuildChangedSnapshotLocked(true, "");
             }
 

@@ -15,9 +15,17 @@ public final class ProjectionState {
                 ? new ProjectionState(wire) : null;
     }
 
-    public boolean enabled() { return pair.endsWith(",0,0"); }
-    public String label() { return enabled() ? "ON" : "OFF"; }
-    public String toggleRequest() { return "toggle," + pair; }
+    public boolean enabled() {
+        return pair.endsWith(",0,0");
+    }
+
+    public String label() {
+        return enabled() ? "ON" : "OFF";
+    }
+
+    public String toggleRequest() {
+        return "toggle," + pair;
+    }
 
     public boolean matchesResult(ProjectionState after) {
         return after != null && driver.equals(after.driver)

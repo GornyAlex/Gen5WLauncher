@@ -72,16 +72,16 @@ public static class WhatsNewTracker
 
     public static IReadOnlyList<WhatsNewHighlight> Highlights { get; } = new List<WhatsNewHighlight>
     {
-        new("NEW", "EV Utility Mode Control & Status",
-            "Toggle or set EV Utility Mode from any button (utility_mode_toggle / _on / _off) with PARK & EV Ready safety checks and the live hv.utility_mode sensor."),
-        new("NEW", "Conditional Show/Hide Rules",
-            "Show or hide any widget or panel based on live car state with one-click \"Show When\" presets (including Utility Mode Active), an inline ? guide, and instant canvas preview."),
-        new("NEW", "Button-Only Pages",
-            "Uncheck \"Swipeable\" on any page to keep goto_page sub-pages out of normal swipe loops and page indicators."),
-        new("NEW", "Hybrid Fuel Economy & Auto Car Units",
-            "Track live hev.average and hev.secondary fuel economy and automatically follow your car's live °C/°F and mi/km settings."),
-        new("FIXED", "Windows Up/Down, Climate Sync & CarPlay Fixes",
-            "Fixed inverted Windows Up/Down and Climate Sync controls, plus CarPlay track timers and play/pause reliability.")
+        new("FIXED", "Bluetooth Audio Play/Pause & Track Controls",
+            "Fixed Bluetooth Audio play/pause and next/previous track buttons directly from the Home Now Playing card."),
+        new("NEW", "Quiet Mode Automatic Fader Fallback",
+            "Automatic front-speaker fader fallback with per-driver restore on vehicles without OEM Rear Care / Quiet Mode."),
+        new("NEW", "Per-Driver Android Auto / CarPlay Full-Screen Toggle",
+            "Toggle full-screen vs split-screen phone projection per driver profile inside the Switcher panel (parked safety guarded)."),
+        new("NEW", "FM/HD Radio & SiriusXM Logos, Preset Skipping & Mute",
+            "Station and channel logos now flow automatically through Now Playing artwork alongside saved preset skipping, radio mute, and Radio / SXM diagnostics (sxm_info)."),
+        new("NEW", "Custom Clock Formats & Speed-Linked Animation FPS",
+            "Format clock widgets on a single line with SimpleDateFormat patterns + uppercase, and scale bgAnimAsset / animated wallpaper FPS dynamically from vehicle speed or RPM (0–30 FPS).")
     };
 
     public static bool ShouldShowForVersion(string? currentVersion = null, string? settingsFilePath = null)

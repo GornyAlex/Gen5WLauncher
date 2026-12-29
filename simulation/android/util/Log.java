@@ -1,5 +1,6 @@
 package android.util;
+
 public class Log {
- public static void i(String t,String s){}
- public static void w(String t,String s){}
+    public static int i(String t, String s) { return 0; }
+    public static int w(String t, String s) { return 0; }
 }

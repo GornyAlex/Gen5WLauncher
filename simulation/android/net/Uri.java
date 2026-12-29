@@ -1,5 +1,6 @@
 package android.net;
+
 public class Uri {
- public static Uri parse(String s){return new Uri();}
- public String getAuthority(){return "";}
+    public static Uri parse(String s) { return new Uri(); }
+    public String getAuthority() { return ""; }
 }

@@ -39,7 +39,7 @@ public sealed class ActionPresetOption
 
 public static class PresetCatalog
 {
-    public const string StudioVersion = "0.6.5";
+    public const string StudioVersion = "0.6.8";
     public const string DefaultMinAppVersion = "0.4.0";
 
     public const string AppSearchHelpTitle = "How Custom / Unknown App Search Works (launch_search)";
@@ -112,8 +112,138 @@ public static class PresetCatalog
         new("Media Playing", "media.playing"),
         new("Low Battery (< 20%)", "hv.soc < 20"),
         new("Climate On", "climate.on"),
-        new("Utility Mode Active", "hv.utility_mode")
+        new("Utility Mode Active", "hv.utility_mode"),
+        new("Engine Running", "engine.running"),
+        new("N Mode Active", "engine.drive_mode == 'N'"),
+        new("Low Fuel Warning", "fuel.low_warn"),
+        new("Check Engine MIL Active", "engine.mil"),
+        new("Live Map Active", "map.active"),
+        new("No Live Map (Fallback)", "!map.active"),
+        new("Phone Map Active", "map.source == 'phone'"),
+        new("Car Map Active", "map.source == 'car'"),
+        new("Daytime Mode", "car.day_mode"),
+        new("Nighttime Mode", "!car.day_mode")
     };
+
+    public sealed record MapTintPresetOption(string Display, string Id, double[]? Matrix)
+    {
+        public override string ToString() => Display;
+    }
+
+    public static IReadOnlyList<MapTintPresetOption> MapTintPresets { get; } = new List<MapTintPresetOption>
+    {
+        new("Original (No Tint)", "none", null),
+        new("Midnight Cyan", "midnight_cyan", new[]
+        {
+            0.62, 0.00, 0.12, 0.0, -10.0,
+            0.00, 0.88, 0.18, 0.0,   2.0,
+            0.04, 0.22, 1.15, 0.0,  18.0,
+            0.00, 0.00, 0.00, 1.0,   0.0
+        }),
+        new("Obsidian Circuit", "obsidian_circuit", new[]
+        {
+            0.55, 0.05, 0.08, 0.0, -18.0,
+            0.04, 0.72, 0.16, 0.0, -10.0,
+            0.08, 0.18, 1.05, 0.0,   6.0,
+            0.00, 0.00, 0.00, 1.0,   0.0
+        }),
+        new("Emerald EV", "emerald_ev", new[]
+        {
+            0.58, 0.08, 0.04, 0.0, -12.0,
+            0.06, 1.08, 0.10, 0.0,   8.0,
+            0.04, 0.18, 0.82, 0.0,   0.0,
+            0.00, 0.00, 0.00, 1.0,   0.0
+        }),
+        new("Amber Tactical", "amber_tactical", new[]
+        {
+            1.14, 0.14, 0.00, 0.0,  10.0,
+            0.10, 0.86, 0.04, 0.0,  -2.0,
+            0.00, 0.06, 0.52, 0.0, -16.0,
+            0.00, 0.00, 0.00, 1.0,   0.0
+        }),
+        new("Monochrome Dark", "monochrome_dark", new[]
+        {
+            0.24, 0.48, 0.09, 0.0, -12.0,
+            0.24, 0.48, 0.09, 0.0, -12.0,
+            0.24, 0.48, 0.09, 0.0, -10.0,
+            0.00, 0.00, 0.00, 1.0,   0.0
+        }),
+        new("Soft Day Light", "soft_day_light", new[]
+        {
+            0.96, 0.02, 0.02, 0.0,  14.0,
+            0.02, 0.97, 0.02, 0.0,  16.0,
+            0.02, 0.04, 0.98, 0.0,  18.0,
+            0.00, 0.00, 0.00, 1.0,   0.0
+        })
+    };
+
+    public static MapTintPresetOption? FindMatchingMapTintPreset(double[]? matrix)
+    {
+        if (matrix == null || matrix.Length != 20) return MapTintPresets[0];
+        foreach (var opt in MapTintPresets)
+        {
+            if (opt.Matrix == null) continue;
+            bool match = true;
+            for (int i = 0; i < 20; i++)
+            {
+                if (Math.Abs(opt.Matrix[i] - matrix[i]) > 0.005) { match = false; break; }
+            }
+            if (match) return opt;
+        }
+        return null;
+    }
+
+    public static string FormatColorMatrix(double[]? matrix)
+    {
+        if (matrix == null || matrix.Length != 20) return "";
+        return string.Join(", ", matrix.Select(v => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    public static bool TryParseColorMatrix(string? text, out double[]? matrix)
+    {
+        matrix = null;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        string[] parts = text.Split(new[] { ',', ';', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 20) return false;
+        var parsed = new double[20];
+        for (int i = 0; i < 20; i++)
+        {
+            if (!double.TryParse(parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v)
+                || double.IsNaN(v) || double.IsInfinity(v))
+                return false;
+            parsed[i] = v;
+        }
+        matrix = parsed;
+        return true;
+    }
+
+    public static LayoutNodeModel CreateLiveMapWidget(string? mapSource = null)
+    {
+        string? normalizedSrc = string.IsNullOrWhiteSpace(mapSource)
+            ? null
+            : mapSource.Trim().ToLowerInvariant() switch
+            {
+                "car" => "car",
+                "phone" => "phone",
+                _ => null
+            };
+        return new LayoutNodeModel
+        {
+            Id = "map_" + Guid.NewGuid().ToString("N")[..5],
+            Kind = "live_map",
+            Title = "Live Map",
+            MapSource = normalizedSrc,
+            ScaleType = "cover",
+            Action = new ActionSpecModel { Type = "preset", Cmd = "map" },
+            Style = new WidgetStyleModel
+            {
+                BgColor = "#D40D1829",
+                BorderColor = "#5538BDF8",
+                BorderWidthPx = 2,
+                CornerRadiusPx = 22
+            }
+        };
+    }
 
     public static IReadOnlyList<string> ThemeCategories { get; } = new List<string>
     {
@@ -196,6 +326,7 @@ public static class PresetCatalog
         new("Radio NA / SiriusXM (Direct)", "preset", "radio_na", "icons/radio.svg", "Radio / SXM", "North America"),
         new("Radio DAB / DRM (Direct)", "preset", "radio_drm", "icons/radio.svg", "Radio DAB", "Digital Radio"),
         new("Radio Global FM / AM (Direct)", "preset", "radio_ge", "icons/radio.svg", "Radio FM/AM", "Broadcast Radio"),
+        new("Radio / SiriusXM Diagnostics", "sxm_info", "", "icons/radio.svg", "Radio Info", "FM / HD / SXM Diagnostics"),
         new("Media Sources", "preset", "mediagate", "icons/media.svg", "Media", "Media & Sources"),
         new("Media Source Shortcut", "preset", "mediagate_shortcut", "icons/media.svg", "Next Media", "Media Shortcut"),
         new("Bluetooth Audio", "preset", "bt_audio", "icons/media.svg", "BT Audio", "Bluetooth Music"),
@@ -465,6 +596,26 @@ public static class PresetCatalog
         new("hev.secondary", "Hybrid Current Drive Fuel Economy (Auto Car Unit; optional unit override)", "", 0, 60),
         new("hev.secondary_label", "Hybrid Secondary Economy Label (Drive Avg)", "", 0, 1),
 
+        TelemetrySensorOption.Category("GAS / ICE & PERFORMANCE (N-SERIES)"),
+        new("engine.rpm", "Engine RPM", "rpm", 0, 8000),
+        new("engine.oil_temp", "Engine Oil Temp (Auto °C / °F from Car)", "", 0, 150),
+        new("engine.coolant_temp", "Engine Coolant Temp (Auto °C / °F from Car)", "", 0, 150),
+        new("engine.boost_psi", "Estimated Turbo Boost (PSI)", "psi", 0, 25),
+        new("engine.power_hp", "Estimated Engine Power (HP)", "hp", 0, 350),
+        new("engine.torque_lbft", "Estimated Engine Torque (lb-ft)", "lb-ft", 0, 350),
+        new("engine.g_long", "Longitudinal G-Force (G)", "G", -2, 2),
+        new("engine.g_lat", "Lateral G-Force (G)", "G", -2, 2),
+        new("engine.drive_mode", "Drive Mode (NORMAL / SPORT / ECO / N / CUSTOM)", "", 0, 13),
+        new("engine.running", "Engine Running (RUNNING / OFF)", "", 0, 1),
+        new("engine.mil", "Check Engine Light MIL (OK / CHECK ENG)", "", 0, 1),
+        new("engine.oil_status", "Engine Oil Status (raw)", "", 0, 3),
+        new("fuel.level", "Fuel Tank Level (%)", "%", 0, 100),
+        new("fuel.disp_level", "Fuel Display Level", "", 0, 100),
+        new("fuel.range", "Fuel Range / DTE (Auto mi / km from Car)", "", 0, 600),
+        new("fuel.avg_economy", "Average Fuel Economy", "", 0, 60),
+        new("fuel.low_warn", "Low Fuel Warning (OK / LOW)", "", 0, 1),
+        new("gear.position", "Gear Position (P / R / N / D)", "", 0, 7),
+
         TelemetrySensorOption.Category("SPEED, DRIVE, GEAR & PEDALS"),
         new("speed", "Vehicle Speed (Uses Theme Unit)", "", 0, 180),
         new("speed_mph", "Vehicle Speed (Always mph)", "mph", 0, 120),
@@ -567,7 +718,12 @@ public static class PresetCatalog
         new("energy.electronics_w", "Electronics Load (W)", "W", 0, 1500),
         new("energy.care_kw", "Battery Care Power Draw (kW)", "kW", 0, 10),
         new("profile.name", "Active Car Driver Profile Name (e.g. Alex / Driver 1 / Guest)", "", 0, 1),
-        new("profile.id", "Active Car Driver Profile ID (1 / 2 / 0)", "", 0, 3)
+        new("profile.id", "Active Car Driver Profile ID (1 / 2 / 0)", "", 0, 3),
+
+        TelemetrySensorOption.Category("NAVIGATION, MAP & DISPLAY"),
+        new("map.active", "Live Map Active (ACTIVE / OFF)", "", 0, 1),
+        new("map.source", "Active Live Map Source (phone / car / none)", "", 0, 2),
+        new("car.day_mode", "Car Display Day Mode (DAY / NIGHT)", "", 0, 1)
     };
 
     public static TelemetrySensorOption? FindSensorInfo(string? key)
@@ -628,6 +784,7 @@ public static class PresetCatalog
         "soc_ring",
         "icon",
         "image",
+        "live_map",
         "clock",
         "telemetry_badge",
         "switcher_status",
@@ -662,6 +819,17 @@ public static class PresetCatalog
         "glow",
         "border_glow",
         "ev_reactive"
+    };
+
+    public static IReadOnlyList<string> AnimSpeedKeySuggestions { get; } = new List<string>
+    {
+        "",
+        "speed_mph",
+        "speed_kmh",
+        "car.speed",
+        "speed",
+        "engine.rpm",
+        "pedal.accel"
     };
 
     public static ThemePackModel CreateFreeformStarterPack()
@@ -1667,6 +1835,11 @@ public static class PresetCatalog
             if (legacy.Style.Opacity != null) converted.Style.Opacity = legacy.Style.Opacity;
             if (!string.IsNullOrEmpty(legacy.Style.BgBitmapAsset)) converted.Style.BgBitmapAsset = legacy.Style.BgBitmapAsset;
             if (!string.IsNullOrEmpty(legacy.Style.BgAnimAsset)) converted.Style.BgAnimAsset = legacy.Style.BgAnimAsset;
+            if (legacy.Style.BgAnimFps != null) converted.Style.BgAnimFps = legacy.Style.BgAnimFps;
+            if (!string.IsNullOrEmpty(legacy.Style.AnimSpeedKey)) converted.Style.AnimSpeedKey = legacy.Style.AnimSpeedKey;
+            if (legacy.Style.AnimMinFps != null) converted.Style.AnimMinFps = legacy.Style.AnimMinFps;
+            if (legacy.Style.AnimMaxFps != null) converted.Style.AnimMaxFps = legacy.Style.AnimMaxFps;
+            if (legacy.Style.AnimSpeedRange is { Length: 2 }) converted.Style.AnimSpeedRange = (double[])legacy.Style.AnimSpeedRange.Clone();
         }
         converted.NormalizeRecursive();
         return converted;

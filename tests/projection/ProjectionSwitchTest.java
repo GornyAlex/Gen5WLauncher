@@ -4,7 +4,13 @@ import com.gen5w.launcher.ipc.SwitcherClient;
 
 public final class ProjectionSwitchTest {
     public static void main(String[] args) {
-        ProjectionSwitch s = new ProjectionSwitch(message -> {});
+        final String[] lastNotice = new String[]{""};
+        ProjectionSwitch s = new ProjectionSwitch(new ProjectionSwitch.Listener() {
+            @Override
+            public void changed(String message) {
+                lastNotice[0] = message;
+            }
+        });
         s.refresh();
         assert "read".equals(SwitcherClient.request);
         s.toggle();
@@ -34,10 +40,14 @@ public final class ProjectionSwitchTest {
         late.onResult(true, "driver1,0,0");
         assert "guest".equals(s.driver()) && "OFF".equals(s.label());
         s.toggle();
-        SwitcherClient.callback.onResult(false, "failed");
+        SwitcherClient.callback.onResult(false, "Park vehicle before changing phone projection mode.");
         assert !s.ready();
+        assert "Park vehicle before changing phone projection mode.".equals(lastNotice[0]);
         s.toggle();
         assert "read".equals(SwitcherClient.request);
-        System.out.println("Projection UI passed: double taps, unknown state, mixed pair, read-only retry and late driver reply.");
+        SwitcherClient.callback.onResult(false, "");
+        assert !s.ready();
+        assert "Unable to verify. Refresh to check.".equals(lastNotice[0]);
+        System.out.println("Projection UI passed: double taps, unknown state, mixed pair, PARK refusal notice, read-only retry and late driver reply.");
     }
 }

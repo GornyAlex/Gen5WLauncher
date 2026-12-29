@@ -1,6 +1,7 @@
 package com.gen5w.launcher;
 
 import android.content.Context;
+import android.content.DialogInterface;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
@@ -48,17 +49,35 @@ final class SwitcherOverlayDialog extends FrameLayout {
     private final TextView promptChooserBtn;
     private final TextView autoBootBtn;
     private ProjectionWidthDialog widthDialog;
+    private boolean currentAutoBoot = true;
 
     void dismissProjection() {
         if (widthDialog != null) {
-            widthDialog.dismiss();
+            try {
+                if (widthDialog.isShowing()) {
+                    widthDialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
             widthDialog = null;
         }
     }
 
-    private boolean currentAutoBoot = true;
+    @Override
+    public void setVisibility(int visibility) {
+        if (visibility != View.VISIBLE) {
+            dismissProjection();
+        }
+        super.setVisibility(visibility);
+    }
 
-    SwitcherOverlayDialog(Context context, SafeClickSoundPlayer sound, Actions actions) {
+    @Override
+    protected void onDetachedFromWindow() {
+        dismissProjection();
+        super.onDetachedFromWindow();
+    }
+
+    SwitcherOverlayDialog(final Context context, SafeClickSoundPlayer sound, Actions actions) {
         super(context);
         this.sound = sound;
         this.actions = actions;
@@ -82,13 +101,23 @@ final class SwitcherOverlayDialog extends FrameLayout {
         title.setTextSize(TypedValue.COMPLEX_UNIT_PX, 27f);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView full = makeBtn(context, "Phone Projection", 0xFF293747, 0xFFE8C69B);
-        full.setOnClickListener(v -> {
-            if (widthDialog == null || !widthDialog.isShowing()) {
-                widthDialog = new ProjectionWidthDialog(context);
-                if (context instanceof MainActivity)
-                    widthDialog.setOnDismissListener(d -> ((MainActivity) context).refreshProjection());
-                widthDialog.show();
+        TextView full = makeBtn(context, "Phone Projection", 0xFF1E3A5F, 0xFF38BDF8);
+        full.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SwitcherOverlayDialog.this.sound.playClick(v);
+                if (widthDialog == null || !widthDialog.isShowing()) {
+                    widthDialog = new ProjectionWidthDialog(context, SwitcherOverlayDialog.this.sound);
+                    widthDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                        @Override
+                        public void onDismiss(DialogInterface d) {
+                            if (widthDialog == d) {
+                                widthDialog = null;
+                            }
+                        }
+                    });
+                    widthDialog.show();
+                }
             }
         });
         header.addView(full);

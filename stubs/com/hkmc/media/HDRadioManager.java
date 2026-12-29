@@ -1,4 +1,5 @@
 package com.hkmc.media;
+
 public class HDRadioManager {
     public HDRadioManager(android.content.Context ctx) {}
     public native void addListener(HDRadioListener listener);

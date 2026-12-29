@@ -82,6 +82,18 @@ public sealed class TelemetrySimState
     public double HevAverageMpg { get; set; } = 42.6;
     public double HevSecondaryMpg { get; set; } = 48.2;
     public string HevSecondaryLabel { get; set; } = "Drive Avg";
+    public double EngineOilTempC { get; set; } = 85;
+    public double EngineCoolantTempC { get; set; } = 90;
+    public string EngineDriveMode { get; set; } = "N";
+    public bool EngineRunning { get; set; } = true;
+    public bool EngineMil { get; set; } = false;
+    public int EngineOilStatus { get; set; } = 0;
+    public double FuelLevelPct { get; set; } = 68;
+    public double FuelRangeKm { get; set; } = 386;
+    public double FuelAvgEconomyMpg { get; set; } = 26.4;
+    public bool FuelLowWarn { get; set; } = false;
+    public bool DayMode { get; set; } = false;
+    public string MapSource { get; set; } = "phone";
 }
 
 /// <summary>
@@ -283,11 +295,64 @@ public sealed class StudioCanvasControl : Border
             case "conditioning.state":
             case "profile.name":
             case "hev.secondary_label":
+            case "map.source":
                 string s = ResolveSimValue(raw, null);
                 return new TelemetryEvalValue(s, s, null, true);
             default:
                 return TelemetryEvalValue.Missing;
         }
+    }
+
+    private string EffectiveSimMapSource => (sim.MapSource ?? "none").Trim().ToLowerInvariant() switch
+    {
+        "phone" => "phone",
+        "car" => "car",
+        _ => "none"
+    };
+
+    private bool IsSimMapActive => EffectiveSimMapSource is "phone" or "car";
+
+    private BackgroundSpecModel? GetEffectiveBackground() => pack?.Background?.ResolveForMode(sim.DayMode);
+
+    private WidgetStyleModel? GetEffectiveStyle(LayoutNodeModel node)
+    {
+        if (!sim.DayMode || node.Day?.Style == null || node.Day.Style.IsEmpty)
+            return node.Style;
+        return (node.Style ?? new WidgetStyleModel()).MergeDayOverlay(node.Day.Style);
+    }
+
+    private string? GetEffectiveBitmapAsset(LayoutNodeModel node) =>
+        (sim.DayMode && !string.IsNullOrWhiteSpace(node.Day?.BitmapAsset))
+            ? node.Day!.BitmapAsset
+            : node.BitmapAsset;
+
+    private string? GetEffectiveIcon(LayoutNodeModel node) =>
+        (sim.DayMode && !string.IsNullOrWhiteSpace(node.Day?.Icon))
+            ? node.Day!.Icon
+            : node.Icon;
+
+    private string? ResolveActiveLiveMapSource(LayoutNodeModel node)
+    {
+        string nodeSrc = (node.MapSource ?? "auto").Trim().ToLowerInvariant();
+        string simSrc = EffectiveSimMapSource;
+        return nodeSrc switch
+        {
+            "car" => simSrc == "car" ? "car" : null,
+            "phone" => simSrc == "phone" ? "phone" : null,
+            _ => (simSrc is "phone" or "car") ? simSrc : null
+        };
+    }
+
+    private static byte ClampByte(double v) => (byte)Math.Clamp(Math.Round(v), 0, 255);
+
+    private static Color ApplyColorMatrix(Color c, double[]? m)
+    {
+        if (m == null || m.Length < 20) return c;
+        double r = m[0] * c.R + m[1] * c.G + m[2] * c.B + m[3] * c.A + m[4];
+        double g = m[5] * c.R + m[6] * c.G + m[7] * c.B + m[8] * c.A + m[9];
+        double b = m[10] * c.R + m[11] * c.G + m[12] * c.B + m[13] * c.A + m[14];
+        double a = m[15] * c.R + m[16] * c.G + m[17] * c.B + m[18] * c.A + m[19];
+        return Color.FromArgb(ClampByte(a), ClampByte(r), ClampByte(g), ClampByte(b));
     }
 
     private bool UpdateActivePagerIndicesForNode(LayoutNodeModel? target)
@@ -455,12 +520,13 @@ public sealed class StudioCanvasControl : Border
     private void ConfigureBackdropAssets()
     {
         if (pack == null || workspace == null) return;
-        var bg = pack.Background;
+        var bg = GetEffectiveBackground() ?? pack.Background;
+        string bgType = (bg.Type ?? "animated_aurora").Trim().ToLowerInvariant();
 
         backdropImage.Source = null;
         backdropDimOverlay.IsVisible = false;
 
-        if (bg.Type == "bitmap" && !string.IsNullOrWhiteSpace(bg.BitmapAsset))
+        if (bgType is "bitmap" or "image" && !string.IsNullOrWhiteSpace(bg.BitmapAsset))
         {
             string p = workspace.ResolveAssetFullPath(bg.BitmapAsset);
             if (File.Exists(p) && LoadFrozenBitmap(p) is Bitmap bgBmp)
@@ -472,7 +538,19 @@ public sealed class StudioCanvasControl : Border
             backdropFrames.Clear();
             loadedFramesDir = "";
         }
-        else if (bg.Type == "animated_frames" && !string.IsNullOrWhiteSpace(bg.FramesDir))
+        else if (bgType is "animated_gif" or "gif" && !string.IsNullOrWhiteSpace(bg.GifAsset))
+        {
+            string p = workspace.ResolveAssetFullPath(bg.GifAsset);
+            if (File.Exists(p) && LoadFrozenBitmap(p) is Bitmap gifBmp)
+            {
+                backdropImage.Source = gifBmp;
+                backdropDimOverlay.Background = new SolidColorBrush(ParseColor(bg.DimColor, Color.FromArgb(72, 6, 11, 18)));
+                backdropDimOverlay.IsVisible = true;
+            }
+            backdropFrames.Clear();
+            loadedFramesDir = "";
+        }
+        else if (bgType is "animated_frames" or "frames" or "frame_loop" or "sequence" && !string.IsNullOrWhiteSpace(bg.FramesDir))
         {
             string dir = workspace.ResolveAssetFullPath(bg.FramesDir);
             if (!string.Equals(dir, loadedFramesDir, StringComparison.OrdinalIgnoreCase))
@@ -499,20 +577,31 @@ public sealed class StudioCanvasControl : Border
     private void TickAnimation()
     {
         if (pack == null) return;
-        animPhase += 0.045 * (pack.Background.Speed ?? 1.0);
+        var bg = GetEffectiveBackground() ?? pack.Background;
+        animPhase += 0.045 * (bg.Speed ?? 1.0);
         if (animPhase > Math.PI * 2) animPhase -= Math.PI * 2;
 
-        if (pack.Background.Type == "animated_frames" && backdropFrames.Count > 0)
+        if (bg.Type == "animated_frames" && backdropFrames.Count > 0)
         {
-            double msPerFrame = 1000.0 / Math.Max(1, backdropFps);
-            if ((DateTime.UtcNow - lastFrameSwap).TotalMilliseconds >= msPerFrame)
+            double effFps = backdropFps;
+            if (!string.IsNullOrWhiteSpace(bg.AnimSpeedKey) && bg.AnimSpeedRange is { Length: 2 })
             {
-                lastFrameSwap = DateTime.UtcNow;
-                backdropFrameIdx = (backdropFrameIdx + 1) % backdropFrames.Count;
-                backdropImage.Source = backdropFrames[backdropFrameIdx];
+                double simVal = ParseSimNumeric(bg.AnimSpeedKey, "", out bool valid);
+                effFps = ClockFormatHelper.ComputeSpeedLinkedFps(
+                    bg.AnimSpeedKey, valid ? simVal : null, bg.AnimMinFps, bg.AnimMaxFps, bg.AnimSpeedRange, backdropFps);
+            }
+            if (effFps > 0.05)
+            {
+                double msPerFrame = 1000.0 / Math.Max(0.1, effFps);
+                if ((DateTime.UtcNow - lastFrameSwap).TotalMilliseconds >= msPerFrame)
+                {
+                    lastFrameSwap = DateTime.UtcNow;
+                    backdropFrameIdx = (backdropFrameIdx + 1) % backdropFrames.Count;
+                    backdropImage.Source = backdropFrames[backdropFrameIdx];
+                }
             }
         }
-        else if (pack.Background.Type is "animated_aurora" or "animated_grid" or "animated_mesh" or "gradient" or "solid")
+        else if (bg.Type is "animated_aurora" or "animated_grid" or "animated_mesh" or "gradient" or "solid")
         {
             DrawProceduralBackdrop(launcherWindowHost.Height);
         }
@@ -522,8 +611,8 @@ public sealed class StudioCanvasControl : Border
     {
         proceduralCanvas.Children.Clear();
         if (pack == null || vh <= 0) return;
-        var bg = pack.Background;
-        if (bg.Type is "bitmap" or "animated_frames") return;
+        var bg = GetEffectiveBackground() ?? pack.Background;
+        if (bg.Type is "bitmap" or "image" or "animated_frames" or "animated_gif" or "gif") return;
 
         Color pCol = ParseColor(bg.PrimaryColor, Color.FromRgb(6, 11, 18));
         Color sCol = ParseColor(bg.SecondaryColor, Color.FromRgb(13, 30, 52));
@@ -594,11 +683,28 @@ public sealed class StudioCanvasControl : Border
 
     private void RenderPanel(LayoutNodeModel panel, Rect rect, bool effectiveHidden = false, double ghostScale = 1.0)
     {
-        if (panel.Style?.Transparent != true)
+        var effStyle = GetEffectiveStyle(panel);
+        if (effStyle?.Transparent != true)
         {
-            var card = BuildStyledBorder(panel, rect);
+            var card = BuildStyledBorder(panel, rect, effStyle);
             card.Cursor = new Cursor(StandardCursorType.Hand);
-            ApplyOpacity(card, panel.Style, ghostScale);
+            if (!string.IsNullOrWhiteSpace(effStyle?.BgBitmapAsset) || !string.IsNullOrWhiteSpace(effStyle?.BgAnimAsset))
+            {
+                string? imgPath = !string.IsNullOrWhiteSpace(effStyle.BgBitmapAsset)
+                    ? workspace?.ResolveAssetFullPath(effStyle.BgBitmapAsset)
+                    : FindFirstFrameInDir(workspace?.ResolveAssetFullPath(effStyle.BgAnimAsset));
+                if (!string.IsNullOrEmpty(imgPath) && File.Exists(imgPath) && LoadFrozenBitmap(imgPath) is Bitmap panelBmp)
+                {
+                    var mediaGrid = new Grid { ClipToBounds = true };
+                    mediaGrid.Children.Add(new Image { Source = panelBmp, Stretch = Stretch.UniformToFill });
+                    byte dimA = (byte)Math.Clamp(effStyle?.BgDimAlpha ?? 95, 0, 230);
+                    if (dimA > 0)
+                        mediaGrid.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(dimA, 6, 11, 18)) });
+                    card.ClipToBounds = true;
+                    card.Child = mediaGrid;
+                }
+            }
+            ApplyOpacity(card, effStyle, ghostScale);
             Canvas.SetLeft(card, rect.X);
             Canvas.SetTop(card, rect.Y);
             layoutLayer.Children.Add(card);
@@ -799,9 +905,10 @@ public sealed class StudioCanvasControl : Border
 
     private double EstimateIntrinsicMain(LayoutNodeModel n, bool row)
     {
-        if (row) return n.Kind is "clock" ? 210 : (n.Kind is "telemetry_badge" ? 130 : (n.Kind is "progress_bar" ? 220 : 180));
+        if (row) return n.Kind is "live_map" ? Sx(420) : (n.Kind is "clock" ? 210 : (n.Kind is "telemetry_badge" ? 130 : (n.Kind is "progress_bar" ? 220 : 180)));
         if (n.Kind is "divider") return 2;
         if (n.Kind is "progress_bar") return Sy(22);
+        if (n.Kind is "live_map") return Sy(260);
         if (n.Kind is "page_indicator")
         {
             var pager = FindFirstPager(pack?.Root);
@@ -821,16 +928,17 @@ public sealed class StudioCanvasControl : Border
             layoutLayer.Children.Add(spHit);
             return;
         }
+        var effStyle = GetEffectiveStyle(w);
         if (kind == "divider")
         {
             var div = new Border
             {
                 Width = rect.Width,
                 Height = Math.Max(2, rect.Height),
-                Background = new SolidColorBrush(ParseColor(w.Style?.BorderColor, Color.FromArgb(60, 100, 116, 139))),
+                Background = new SolidColorBrush(ParseColor(effStyle?.BorderColor, Color.FromArgb(60, 100, 116, 139))),
                 Tag = w
             };
-            ApplyOpacity(div, w.Style, ghostScale);
+            ApplyOpacity(div, effStyle, ghostScale);
             Canvas.SetLeft(div, rect.X);
             Canvas.SetTop(div, rect.Y);
             layoutLayer.Children.Add(div);
@@ -842,32 +950,39 @@ public sealed class StudioCanvasControl : Border
         {
             container = new Border { Width = rect.Width, Height = rect.Height, Background = Brushes.Transparent, Tag = w, Cursor = new Cursor(StandardCursorType.Hand) };
         }
-        else if (w.Style?.Transparent == true)
+        else if (effStyle?.Transparent == true)
         {
-            container = new Border { Width = rect.Width, Height = rect.Height, Background = Brushes.Transparent, Tag = w, Cursor = new Cursor(StandardCursorType.Hand) };
+            container = new Border { Width = rect.Width, Height = rect.Height, Background = Brushes.Transparent, Tag = w, ClipToBounds = true, Cursor = new Cursor(StandardCursorType.Hand) };
         }
         else
         {
-            container = BuildStyledBorder(w, rect);
+            container = BuildStyledBorder(w, rect, effStyle);
+            container.ClipToBounds = true;
             container.Cursor = new Cursor(StandardCursorType.Hand);
         }
 
-        ApplyOpacity(container, w.Style, ghostScale);
-        container.Child = BuildWidgetContent(w, kind, rect);
+        ApplyOpacity(container, effStyle, ghostScale);
+        container.Child = BuildWidgetContent(w, kind, rect, effStyle);
         Canvas.SetLeft(container, rect.X);
         Canvas.SetTop(container, rect.Y);
         layoutLayer.Children.Add(container);
     }
 
-    private Control BuildWidgetContent(LayoutNodeModel w, string kind, Rect rect)
+    private Control BuildWidgetContent(LayoutNodeModel w, string kind, Rect rect, WidgetStyleModel? effStyle = null)
     {
-        Color accent = ParseColor(w.Style?.AccentColor, ParseColor(pack?.Tokens.AccentColor, Color.FromRgb(56, 189, 248)));
-        Color txtCol = ParseColor(w.Style?.TextColor, Colors.White);
-        Color subCol = ParseColor(w.Style?.SubTextColor, Color.FromRgb(148, 163, 184));
-        FontFamily fontFam = FontResolver.ResolveFontFamily(workspace, w.Style?.FontFamily);
-        FontStyle fontStyle = w.Style?.FontItalic == true ? FontStyle.Italic : FontStyle.Normal;
-        FontWeight titleWeight = ResolveFontWeight(w.Style?.FontWeight, defaultBold: true);
-        FontWeight subWeight = ResolveFontWeight(w.Style?.FontWeight, defaultBold: false);
+        effStyle ??= GetEffectiveStyle(w);
+        Color accent = ParseColor(effStyle?.AccentColor, ParseColor(pack?.Tokens.AccentColor, Color.FromRgb(56, 189, 248)));
+        Color txtCol = ParseColor(effStyle?.TextColor, Colors.White);
+        Color subCol = ParseColor(effStyle?.SubTextColor, Color.FromRgb(148, 163, 184));
+        FontFamily fontFam = FontResolver.ResolveFontFamily(workspace, effStyle?.FontFamily);
+        FontStyle fontStyle = effStyle?.FontItalic == true ? FontStyle.Italic : FontStyle.Normal;
+        FontWeight titleWeight = ResolveFontWeight(effStyle?.FontWeight, defaultBold: true);
+        FontWeight subWeight = ResolveFontWeight(effStyle?.FontWeight, defaultBold: false);
+
+        if (kind == "live_map")
+        {
+            return BuildLiveMapVisual(w, effStyle, rect, accent, txtCol, subCol, fontFam);
+        }
 
         if (kind is "text" or "sensor" or "label")
         {
@@ -932,19 +1047,19 @@ public sealed class StudioCanvasControl : Border
             (minV, maxV) = AlignTempBounds(CanonicalSensorKey(k), minV, maxV, PreferCelsius);
             double frac = (!valid || maxV <= minV) ? 0.0 : Math.Clamp((rawVal - minV) / (maxV - minV), 0.0, 1.0);
 
-            Color trackColor = w.Style?.Transparent == true ? Color.FromArgb(85, 41, 59, 82)
-                             : ParseColor(w.Style?.BgColor, Color.FromArgb(85, 41, 59, 82));
-            Color borderColor = ParseColor(w.Style?.BorderColor, Colors.Transparent);
-            double borderW = w.Style?.BorderWidthPx is > 0 ? Math.Max(1, Smin(w.Style.BorderWidthPx.Value)) : 0;
-            double cornerR = w.Style?.CornerRadiusPx is >= 0 ? Math.Min(Smin(w.Style.CornerRadiusPx.Value), Math.Min(rect.Width, rect.Height) * 0.5)
+            Color trackColor = effStyle?.Transparent == true ? Color.FromArgb(85, 41, 59, 82)
+                             : ParseColor(effStyle?.BgColor, Color.FromArgb(85, 41, 59, 82));
+            Color borderColor = ParseColor(effStyle?.BorderColor, Colors.Transparent);
+            double borderW = effStyle?.BorderWidthPx is > 0 ? Math.Max(1, Smin(effStyle.BorderWidthPx.Value)) : 0;
+            double cornerR = effStyle?.CornerRadiusPx is >= 0 ? Math.Min(Smin(effStyle.CornerRadiusPx.Value), Math.Min(rect.Width, rect.Height) * 0.5)
                                                              : Math.Min(rect.Width, rect.Height) * 0.5;
 
-            IBrush fillBrush = !string.IsNullOrWhiteSpace(w.Style?.BgEndColor)
+            IBrush fillBrush = !string.IsNullOrWhiteSpace(effStyle?.BgEndColor)
                 ? new LinearGradientBrush
                 {
                     StartPoint = vertical ? new RelativePoint(0, 1, RelativeUnit.Relative) : new RelativePoint(0, 0, RelativeUnit.Relative),
                     EndPoint = vertical ? new RelativePoint(0, 0, RelativeUnit.Relative) : new RelativePoint(1, 0, RelativeUnit.Relative),
-                    GradientStops = new GradientStops { new GradientStop(accent, 0), new GradientStop(ParseColor(w.Style!.BgEndColor, accent), 1) }
+                    GradientStops = new GradientStops { new GradientStop(accent, 0), new GradientStop(ParseColor(effStyle!.BgEndColor, accent), 1) }
                 }
                 : new SolidColorBrush(accent);
 
@@ -989,13 +1104,15 @@ public sealed class StudioCanvasControl : Border
             double imgSize = Smin(w.Style?.IconSizePx ?? 64);
             string canonKey = CanonicalSensorKey(w.TelemetryKey);
             bool isAlbumArt = canonKey == "media.art" || kind == "album_art";
+            string? effBitmap = GetEffectiveBitmapAsset(w);
+            string? effIcon = GetEffectiveIcon(w);
             string? assetRef = !string.IsNullOrWhiteSpace(w.AnimIcon) ? w.AnimIcon
-                             : (!string.IsNullOrWhiteSpace(w.BitmapAsset) ? w.BitmapAsset
-                             : (!string.IsNullOrWhiteSpace(w.Icon) ? w.Icon : w.Style?.BgBitmapAsset));
+                             : (!string.IsNullOrWhiteSpace(effBitmap) ? effBitmap
+                             : (!string.IsNullOrWhiteSpace(effIcon) ? effIcon : effStyle?.BgBitmapAsset));
 
             if (isAlbumArt && sim.MediaPlaying)
             {
-                double artR = Smin(w.Style?.CornerRadiusPx ?? pack?.Tokens?.CornerRadiusPx ?? 16);
+                double artR = Smin(effStyle?.CornerRadiusPx ?? pack?.Tokens?.CornerRadiusPx ?? 16);
                 return BuildSimulatedAlbumArtAvalonia(explicitStretch ? double.NaN : imgSize, artR, accent);
             }
             if (isAlbumArt && string.IsNullOrWhiteSpace(assetRef))
@@ -1007,7 +1124,7 @@ public sealed class StudioCanvasControl : Border
                 assetRef = ResolvePlayPauseIconRef(w, assetRef);
             }
 
-            Control? media = LoadAssetVisual(assetRef, w.Style?.IconTint, explicitStretch && !isAlbumArt ? double.NaN : imgSize, cover && !isAlbumArt);
+            Control? media = LoadAssetVisual(assetRef, effStyle?.IconTint, explicitStretch && !isAlbumArt ? double.NaN : imgSize, cover && !isAlbumArt);
             if (media == null)
             {
                 return new TextBlock
@@ -1033,8 +1150,27 @@ public sealed class StudioCanvasControl : Border
                 HorizontalAlignment = ResolveTextAlignment(w.Style?.TextAlign, HorizontalAlignment.Left),
                 Margin = new Thickness(Sx(6), 0, Sx(6), 0)
             };
-            sp.Children.Add(new TextBlock { Text = DateTime.Now.ToString("h:mm tt", CultureInfo.InvariantCulture), Foreground = new SolidColorBrush(txtCol), FontFamily = fontFam, FontStyle = fontStyle, FontSize = Smin(w.Style?.TitleSizePx ?? 30), FontWeight = titleWeight });
-            sp.Children.Add(new TextBlock { Text = DateTime.Now.ToString("ddd, MMM d", CultureInfo.InvariantCulture).ToUpperInvariant(), Foreground = new SolidColorBrush(accent), FontFamily = fontFam, FontStyle = fontStyle, FontSize = Smin(w.Style?.SubtitleSizePx ?? 15) });
+            if (!string.IsNullOrWhiteSpace(w.ClockFormat))
+            {
+                string formatted = ClockFormatHelper.FormatJavaSimpleDate(DateTime.Now, w.ClockFormat, w.ClockUppercase);
+                sp.Children.Add(new TextBlock
+                {
+                    Text = formatted,
+                    Foreground = new SolidColorBrush(txtCol),
+                    FontFamily = fontFam,
+                    FontStyle = fontStyle,
+                    FontSize = Smin(w.Style?.TitleSizePx ?? 30),
+                    FontWeight = titleWeight,
+                    TextAlignment = ToTextAlignment(w.Style?.TextAlign)
+                });
+            }
+            else
+            {
+                string timeText = DateTime.Now.ToString("h:mm tt", CultureInfo.InvariantCulture);
+                if (w.ClockUppercase) timeText = timeText.ToUpperInvariant();
+                sp.Children.Add(new TextBlock { Text = timeText, Foreground = new SolidColorBrush(txtCol), FontFamily = fontFam, FontStyle = fontStyle, FontSize = Smin(w.Style?.TitleSizePx ?? 30), FontWeight = titleWeight });
+                sp.Children.Add(new TextBlock { Text = DateTime.Now.ToString("ddd, MMM d", CultureInfo.InvariantCulture).ToUpperInvariant(), Foreground = new SolidColorBrush(accent), FontFamily = fontFam, FontStyle = fontStyle, FontSize = Smin(w.Style?.SubtitleSizePx ?? 15) });
+            }
             return sp;
         }
         if (kind == "telemetry_badge")
@@ -1074,13 +1210,13 @@ public sealed class StudioCanvasControl : Border
             bool isHv = k is "hv.soc" or "hv_soc";
             Color ringCol = (isHv && sim.Charging) ? Color.FromRgb(16, 185, 129) : accent;
             Color defaultTrackCol = Color.FromArgb(68, 51, 65, 85);
-            Color? parsedBorder = ParseNullableColor(w.Style?.BorderColor);
-            Color trackCol = w.Style?.Transparent == true
+            Color? parsedBorder = ParseNullableColor(effStyle?.BorderColor);
+            Color trackCol = effStyle?.Transparent == true
                 ? defaultTrackCol
                 : (parsedBorder.HasValue && (parsedBorder.Value.A != 0 || parsedBorder.Value.R != 0 || parsedBorder.Value.G != 0 || parsedBorder.Value.B != 0)
                     ? parsedBorder.Value
                     : defaultTrackCol);
-            double sz = Smin(w.Style?.IconSizePx ?? 88);
+            double sz = Smin(effStyle?.IconSizePx ?? 88);
             string centerTxt = ResolveSimValue(k, u);
 
             var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
@@ -1148,15 +1284,15 @@ public sealed class StudioCanvasControl : Border
 
         // Default Tile
         var tileGrid = new Grid();
-        if (!string.IsNullOrWhiteSpace(w.Style?.BgAnimAsset) || !string.IsNullOrWhiteSpace(w.Style?.BgBitmapAsset))
+        if (!string.IsNullOrWhiteSpace(effStyle?.BgAnimAsset) || !string.IsNullOrWhiteSpace(effStyle?.BgBitmapAsset))
         {
-            string? imgPath = !string.IsNullOrWhiteSpace(w.Style.BgBitmapAsset)
-                ? workspace?.ResolveAssetFullPath(w.Style.BgBitmapAsset)
-                : FindFirstFrameInDir(workspace?.ResolveAssetFullPath(w.Style.BgAnimAsset));
+            string? imgPath = !string.IsNullOrWhiteSpace(effStyle.BgBitmapAsset)
+                ? workspace?.ResolveAssetFullPath(effStyle.BgBitmapAsset)
+                : FindFirstFrameInDir(workspace?.ResolveAssetFullPath(effStyle.BgAnimAsset));
             if (!string.IsNullOrEmpty(imgPath) && File.Exists(imgPath) && LoadFrozenBitmap(imgPath) is Bitmap tileBmp)
             {
                 tileGrid.Children.Add(new Image { Source = tileBmp, Stretch = Stretch.UniformToFill });
-                byte dimA = (byte)Math.Clamp(w.Style?.BgDimAlpha ?? 95, 0, 230);
+                byte dimA = (byte)Math.Clamp(effStyle?.BgDimAlpha ?? 95, 0, 230);
                 tileGrid.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(dimA, 6, 11, 18)) });
             }
         }
@@ -1293,9 +1429,296 @@ public sealed class StudioCanvasControl : Border
 
     private Control? LoadIconElement(LayoutNodeModel w, double sizePx)
     {
+        var effStyle = GetEffectiveStyle(w);
+        string? effBitmap = GetEffectiveBitmapAsset(w);
+        string? effIcon = GetEffectiveIcon(w);
         string? iconRef = !string.IsNullOrWhiteSpace(w.AnimIcon) ? w.AnimIcon
-                        : (!string.IsNullOrWhiteSpace(w.BitmapAsset) ? w.BitmapAsset : ResolvePlayPauseIconRef(w, w.Icon));
-        return LoadAssetVisual(iconRef, w.Style?.IconTint, sizePx, cover: false);
+                        : (!string.IsNullOrWhiteSpace(effBitmap) ? effBitmap : ResolvePlayPauseIconRef(w, effIcon));
+        return LoadAssetVisual(iconRef, effStyle?.IconTint, sizePx, cover: false);
+    }
+
+    private Control BuildLiveMapVisual(
+        LayoutNodeModel w,
+        WidgetStyleModel? effStyle,
+        Rect rect,
+        Color accent,
+        Color txtCol,
+        Color subCol,
+        FontFamily fontFam)
+    {
+        double bw = Math.Max(1, rect.Width);
+        double bh = Math.Max(1, rect.Height);
+        string? activeSource = ResolveActiveLiveMapSource(w);
+        double cornerR = Math.Min(
+            Smin(effStyle?.CornerRadiusPx ?? pack?.Tokens?.CornerRadiusPx ?? 20),
+            Math.Min(bw, bh) * 0.5);
+
+        if (activeSource == null)
+        {
+            string? effBitmap = GetEffectiveBitmapAsset(w);
+            string? effIcon = GetEffectiveIcon(w);
+            string? fbRef = !string.IsNullOrWhiteSpace(effBitmap) ? effBitmap : effIcon;
+            bool cover = !string.Equals(w.ScaleType, "fit", StringComparison.OrdinalIgnoreCase);
+
+            var fbHost = new Grid { Width = bw, Height = bh, ClipToBounds = true };
+            if (!string.IsNullOrWhiteSpace(fbRef) && LoadAssetVisual(fbRef, effStyle?.IconTint, double.NaN, cover) is Control fbVisual)
+            {
+                fbHost.Children.Add(fbVisual);
+                return fbHost;
+            }
+
+            string nodeSrc = (w.MapSource ?? "auto").Trim().ToLowerInvariant();
+            string reason = EffectiveSimMapSource == "none"
+                ? "Map Off \u2022 Fallback Active"
+                : (nodeSrc == "phone" ? "Phone AA Only (Car Active)" : "Car Nav Only (Phone Active)");
+            var sp = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(Sx(16), Sy(12), Sx(16), Sy(12))
+            };
+            if (LoadAssetVisual("icons/navi.svg", effStyle?.IconTint ?? "#FF64748B", Smin(42), cover: false) is Control ic)
+            {
+                ic.HorizontalAlignment = HorizontalAlignment.Center;
+                ic.Margin = new Thickness(0, 0, 0, Sy(8));
+                sp.Children.Add(ic);
+            }
+            sp.Children.Add(new TextBlock
+            {
+                Text = !string.IsNullOrWhiteSpace(w.Title) ? w.Title! : "Live Map",
+                Foreground = new SolidColorBrush(txtCol),
+                FontFamily = fontFam,
+                FontWeight = FontWeight.Bold,
+                FontSize = Smin(effStyle?.TitleSizePx ?? 20),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = reason,
+                Foreground = new SolidColorBrush(subCol),
+                FontFamily = fontFam,
+                FontSize = Smin(effStyle?.SubtitleSizePx ?? 13),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, Sy(4), 0, 0)
+            });
+            fbHost.Children.Add(sp);
+            return fbHost;
+        }
+
+        double[]? activeMatrix = activeSource == "phone"
+            ? (sim.DayMode ? effStyle?.PhoneDayColorMatrix : effStyle?.PhoneColorMatrix)
+            : (sim.DayMode ? effStyle?.CarDayColorMatrix : effStyle?.CarColorMatrix);
+
+        Color M(Color baseCol) => ApplyColorMatrix(baseCol, activeMatrix);
+
+        bool dayBase = sim.DayMode;
+        Color landCol = M(dayBase ? Color.FromRgb(234, 238, 242) : Color.FromRgb(20, 31, 46));
+        Color waterCol = M(dayBase ? Color.FromRgb(173, 214, 242) : Color.FromRgb(14, 42, 74));
+        Color parkCol = M(dayBase ? Color.FromRgb(196, 229, 200) : Color.FromRgb(21, 52, 44));
+        Color minorRoadCol = M(dayBase ? Color.FromRgb(255, 255, 255) : Color.FromRgb(42, 60, 84));
+        Color arterialCol = M(dayBase ? Color.FromRgb(248, 226, 154) : Color.FromRgb(64, 88, 120));
+        Color hwyCasingCol = M(dayBase ? Color.FromRgb(218, 148, 38) : Color.FromRgb(120, 74, 22));
+        Color hwyCoreCol = M(dayBase ? Color.FromRgb(249, 180, 56) : Color.FromRgb(214, 138, 42));
+        Color routeGlowCol = M(dayBase ? Color.FromArgb(95, 37, 99, 235) : Color.FromArgb(100, 56, 189, 248));
+        Color routeCoreCol = M(dayBase ? Color.FromRgb(37, 99, 235) : Color.FromRgb(56, 189, 248));
+        Color puckHaloCol = M(dayBase ? Color.FromArgb(75, 37, 99, 235) : Color.FromArgb(80, 56, 189, 248));
+        Color puckFillCol = M(dayBase ? Color.FromRgb(29, 78, 216) : Color.FromRgb(248, 250, 252));
+
+        var mapCanvas = new Canvas
+        {
+            Width = bw,
+            Height = bh,
+            Background = new SolidColorBrush(landCol),
+            ClipToBounds = true
+        };
+
+        mapCanvas.Children.Add(new Polygon
+        {
+            Fill = new SolidColorBrush(waterCol),
+            Points = new Avalonia.Points
+            {
+                new Point(bw * 0.68, 0),
+                new Point(bw, 0),
+                new Point(bw, bh * 0.44),
+                new Point(bw * 0.84, bh * 0.38),
+                new Point(bw * 0.74, bh * 0.22)
+            }
+        });
+
+        var park1 = new Rectangle
+        {
+            Width = Math.Max(20, bw * 0.22),
+            Height = Math.Max(16, bh * 0.24),
+            RadiusX = 14,
+            RadiusY = 14,
+            Fill = new SolidColorBrush(parkCol)
+        };
+        Canvas.SetLeft(park1, bw * 0.08);
+        Canvas.SetTop(park1, bh * 0.14);
+        mapCanvas.Children.Add(park1);
+
+        var park2 = new Rectangle
+        {
+            Width = Math.Max(18, bw * 0.18),
+            Height = Math.Max(16, bh * 0.22),
+            RadiusX = 12,
+            RadiusY = 12,
+            Fill = new SolidColorBrush(parkCol)
+        };
+        Canvas.SetLeft(park2, bw * 0.66);
+        Canvas.SetTop(park2, bh * 0.62);
+        mapCanvas.Children.Add(park2);
+
+        var minorBrush = new SolidColorBrush(minorRoadCol);
+        double minorThick = Math.Max(1.5, Math.Min(bw, bh) * 0.011);
+        foreach (double ry in new[] { 0.22, 0.46, 0.70, 0.88 })
+            mapCanvas.Children.Add(new Line { StartPoint = new Point(0, bh * ry), EndPoint = new Point(bw, bh * (ry + 0.03)), Stroke = minorBrush, StrokeThickness = minorThick });
+        foreach (double rx in new[] { 0.16, 0.34, 0.56, 0.78 })
+            mapCanvas.Children.Add(new Line { StartPoint = new Point(bw * rx, 0), EndPoint = new Point(bw * (rx - 0.04), bh), Stroke = minorBrush, StrokeThickness = minorThick });
+
+        double artThick = Math.Max(3.0, Math.Min(bw, bh) * 0.022);
+        mapCanvas.Children.Add(new Polyline
+        {
+            Stroke = new SolidColorBrush(arterialCol),
+            StrokeThickness = artThick,
+            StrokeJoin = PenLineJoin.Round,
+            Points = new Avalonia.Points
+            {
+                new Point(0, bh * 0.62),
+                new Point(bw * 0.36, bh * 0.54),
+                new Point(bw * 0.68, bh * 0.48),
+                new Point(bw, bh * 0.56)
+            }
+        });
+
+        var hwyPts = new Avalonia.Points
+        {
+            new Point(bw * 0.06, bh),
+            new Point(bw * 0.28, bh * 0.64),
+            new Point(bw * 0.52, bh * 0.36),
+            new Point(bw * 0.86, 0)
+        };
+        double hwyW = Math.Max(5.0, Math.Min(bw, bh) * 0.036);
+        mapCanvas.Children.Add(new Polyline { Stroke = new SolidColorBrush(hwyCasingCol), StrokeThickness = hwyW + 2.5, StrokeJoin = PenLineJoin.Round, Points = hwyPts });
+        mapCanvas.Children.Add(new Polyline { Stroke = new SolidColorBrush(hwyCoreCol), StrokeThickness = hwyW, StrokeJoin = PenLineJoin.Round, Points = hwyPts });
+
+        var routePts = new Avalonia.Points
+        {
+            new Point(bw * 0.50, bh * 0.96),
+            new Point(bw * 0.50, bh * 0.56),
+            new Point(bw * 0.54, bh * 0.36),
+            new Point(bw * 0.74, bh * 0.24),
+            new Point(bw * 0.94, bh * 0.14)
+        };
+        double routeW = Math.Max(4.5, Math.Min(bw, bh) * 0.028);
+        mapCanvas.Children.Add(new Polyline { Stroke = new SolidColorBrush(routeGlowCol), StrokeThickness = routeW * 2.2, StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round, Points = routePts });
+        mapCanvas.Children.Add(new Polyline { Stroke = new SolidColorBrush(routeCoreCol), StrokeThickness = routeW, StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round, Points = routePts });
+
+        double cx = bw * 0.50;
+        double cy = bh * 0.60;
+        double haloR = Math.Clamp(Math.Min(bw, bh) * 0.085, 14, 34);
+        var halo = new Ellipse { Width = haloR * 2, Height = haloR * 2, Fill = new SolidColorBrush(puckHaloCol) };
+        Canvas.SetLeft(halo, cx - haloR);
+        Canvas.SetTop(halo, cy - haloR);
+        mapCanvas.Children.Add(halo);
+
+        double arrowS = haloR * 0.65;
+        mapCanvas.Children.Add(new Polygon
+        {
+            Fill = new SolidColorBrush(puckFillCol),
+            Stroke = new SolidColorBrush(routeCoreCol),
+            StrokeThickness = 2,
+            Points = new Avalonia.Points
+            {
+                new Point(cx, cy - arrowS),
+                new Point(cx + arrowS * 0.78, cy + arrowS * 0.78),
+                new Point(cx, cy + arrowS * 0.36),
+                new Point(cx - arrowS * 0.78, cy + arrowS * 0.78)
+            }
+        });
+
+        var rootGrid = new Grid { Width = bw, Height = bh, ClipToBounds = true };
+        rootGrid.Children.Add(mapCanvas);
+
+        if (activeSource == "phone" && bw >= 160 && bh >= 100)
+        {
+            var bannerBg = dayBase ? Color.FromArgb(228, 15, 76, 58) : Color.FromArgb(228, 12, 86, 62);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new TextBlock
+            {
+                Text = "\u21B1",
+                Foreground = Brushes.White,
+                FontWeight = FontWeight.Bold,
+                FontSize = Math.Clamp(Smin(20), 12, 24),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, Sx(8), 0)
+            });
+            var col = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            col.Children.Add(new TextBlock
+            {
+                Text = PreferMph ? "0.4 mi \u2022 Main St" : "600 m \u2022 Main St",
+                Foreground = Brushes.White,
+                FontFamily = fontFam,
+                FontWeight = FontWeight.Bold,
+                FontSize = Math.Clamp(Smin(14), 10, 16)
+            });
+            col.Children.Add(new TextBlock
+            {
+                Text = "AA Live Map",
+                Foreground = new SolidColorBrush(Color.FromArgb(200, 209, 250, 229)),
+                FontFamily = fontFam,
+                FontSize = Math.Clamp(Smin(11), 9, 12)
+            });
+            row.Children.Add(col);
+            rootGrid.Children.Add(new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(Sx(12), Sy(12), Sx(12), 0),
+                Padding = new Thickness(Sx(12), Sy(6), Sx(12), Sy(6)),
+                CornerRadius = new CornerRadius(Math.Min(12, Math.Max(6, cornerR * 0.5))),
+                Background = new SolidColorBrush(M(bannerBg)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                Child = row
+            });
+        }
+        else if (activeSource == "car" && bw >= 120 && bh >= 70)
+        {
+            rootGrid.Children.Add(new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, Sx(10), Sy(10)),
+                Padding = new Thickness(Sx(9), Sy(3), Sx(9), Sy(3)),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Color.FromArgb(190, 11, 18, 32)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(120, accent.R, accent.G, accent.B)),
+                BorderThickness = new Thickness(1),
+                Child = new TextBlock
+                {
+                    Text = "CAR NAV",
+                    Foreground = Brushes.White,
+                    FontFamily = fontFam,
+                    FontWeight = FontWeight.Bold,
+                    FontSize = Math.Clamp(Smin(11), 9, 13)
+                }
+            });
+        }
+
+        string? maskRef = activeSource == "car"
+            ? (!string.IsNullOrWhiteSpace(effStyle?.MapMaskCar) ? effStyle!.MapMaskCar : effStyle?.MapMask)
+            : effStyle?.MapMask;
+        if (workspace != null && !string.IsNullOrWhiteSpace(maskRef))
+        {
+            string maskPath = workspace.ResolveAssetFullPath(maskRef);
+            if (File.Exists(maskPath) && LoadFrozenBitmap(maskPath) is Bitmap maskBmp)
+            {
+                rootGrid.OpacityMask = new ImageBrush(maskBmp) { Stretch = Stretch.Fill };
+            }
+        }
+
+        return rootGrid;
     }
 
     private Control? LoadAssetVisual(string? relRef, string? tintHex, double fixedSizePx, bool cover)
@@ -1387,7 +1810,7 @@ public sealed class StudioCanvasControl : Border
     private bool ShouldPackTempUseFahrenheit(string rawKey, string unitOverride) => !PreferCelsius;
 
     private static bool IsTemperatureKey(string canonicalKey) => canonicalKey is
-        "outside_temp" or "outside_temp_f" or "hv.battery_temp_min" or "climate.driver_temp" or "climate.passenger_temp";
+        "outside_temp" or "outside_temp_f" or "hv.battery_temp_min" or "engine.oil_temp" or "engine.coolant_temp" or "climate.driver_temp" or "climate.passenger_temp";
 
     private static string NormalizeTempUnitSuffix(string? unitOverride, bool useC)
     {
@@ -1427,7 +1850,9 @@ public sealed class StudioCanvasControl : Border
     private static (double Min, double Max) AlignTempBounds(string canonicalKey, double minV, double maxV, bool useC)
     {
         if (!IsTemperatureKey(canonicalKey) || maxV <= minV) return (minV, maxV);
-        double fThreshold = canonicalKey is "climate.driver_temp" or "climate.passenger_temp" ? 42.0 : 75.0;
+        double fThreshold = canonicalKey is "climate.driver_temp" or "climate.passenger_temp" ? 42.0
+                          : canonicalKey is "engine.oil_temp" or "engine.coolant_temp" ? 180.0
+                          : 75.0;
         bool boundsAreF = maxV > fThreshold;
         if (useC && boundsAreF)
             return ((minV - 32.0) * 5.0 / 9.0, (maxV - 32.0) * 5.0 / 9.0);
@@ -1488,7 +1913,9 @@ public sealed class StudioCanvasControl : Border
         string k = CanonicalSensorKey(raw);
         if (k == "hv.battery_temp_min") return PreferCelsius ? -20 : 0;
         if (k is "outside_temp" or "outside_temp_f") return PreferCelsius ? -30 : -20;
+        if (k is "engine.oil_temp" or "engine.coolant_temp") return PreferCelsius ? 0 : 32;
         if (k is "climate.driver_temp" or "climate.passenger_temp") return PreferCelsius ? 17 : 62;
+        if (k is "engine.g_long" or "engine.g_lat") return -2;
         if (k == "steering.angle") return -540;
         return 0;
     }
@@ -1500,6 +1927,20 @@ public sealed class StudioCanvasControl : Border
         string u = (unitOverride ?? "").Trim().ToUpperInvariant();
         if (k == "hv.battery_temp_min") return PreferCelsius ? 60 : 140;
         if (k is "outside_temp" or "outside_temp_f") return PreferCelsius ? 50 : 120;
+        if (k is "engine.oil_temp" or "engine.coolant_temp") return PreferCelsius ? 150 : 302;
+        if (k == "engine.rpm") return 8000;
+        if (k == "engine.boost_psi")
+        {
+            if (u.Contains("BAR", StringComparison.OrdinalIgnoreCase)) return 2.0;
+            if (u.Contains("KPA", StringComparison.OrdinalIgnoreCase)) return 180;
+            return 25;
+        }
+        if (k is "engine.power_hp" or "engine.torque_lbft") return 350;
+        if (k is "engine.g_long" or "engine.g_lat") return 2;
+        if (k == "engine.drive_mode") return 13;
+        if (k == "engine.oil_status") return 3;
+        if (k == "gear.position") return 7;
+        if (k == "fuel.range") return ShouldUseMph(raw, u) ? 600 : 960;
         if (k == "speed") return ShouldUseMph(raw, u) ? 120 : 180;
         if (k == "hv.range") return ShouldUseMph(raw, u) ? 350 : 550;
         if (k == "odometer") return ShouldUseMph(raw, u) ? 100000 : 160000;
@@ -1513,7 +1954,7 @@ public sealed class StudioCanvasControl : Border
         if (k == "energy.drivetrain_kw") return 250;
         if (k is "energy.climate_kw" or "energy.care_kw") return 10;
         if (k == "energy.electronics_w") return 1500;
-        if (k is "hev.average" or "hev.secondary")
+        if (k is "hev.average" or "hev.secondary" or "fuel.avg_economy")
         {
             if (u.Contains("L/100", StringComparison.OrdinalIgnoreCase) || u.Contains("L100", StringComparison.OrdinalIgnoreCase)) return 20;
             if (u.Contains("KM/L", StringComparison.OrdinalIgnoreCase) || u.Contains("KML", StringComparison.OrdinalIgnoreCase)) return 30;
@@ -1522,8 +1963,8 @@ public sealed class StudioCanvasControl : Border
         }
         if (k.StartsWith("tyre.") && k.EndsWith("_psi")) return 60;
         if (k.StartsWith("seat_heat.") || k.StartsWith("seat_vent.")) return 3;
-        if (k is "hv.conditioning" or "hv.plug_state") return 2;
-        if (k is "media.playing" or "media.has_art" or "audio.muted" or "hv.utility_mode" or "hv.v2l_active") return 1;
+        if (k is "hv.conditioning" or "hv.plug_state" or "map.source") return 2;
+        if (k is "media.playing" or "media.has_art" or "audio.muted" or "hv.utility_mode" or "hv.v2l_active" or "engine.running" or "engine.mil" or "fuel.low_warn" or "map.active" or "car.day_mode") return 1;
         if (k.StartsWith("door.") || k.StartsWith("window.") || k.StartsWith("tyre.")) return 1;
         return 100;
     }
@@ -1548,6 +1989,7 @@ public sealed class StudioCanvasControl : Border
         "volume" => "audio.volume",
         "speed_mph" => "speed",
         "speed_kmh" => "speed",
+        "car.speed" => "speed",
         "odometer_mi" => "odometer",
         "odometer_km" => "odometer",
         "media_title" => "media.title",
@@ -1643,6 +2085,24 @@ public sealed class StudioCanvasControl : Border
             case "energy.care_kw": return 0.0;
             case "hev.average": return ConvertHevSimValue(sim.HevAverageMpg, u);
             case "hev.secondary": return ConvertHevSimValue(sim.HevSecondaryMpg, u);
+            case "engine.rpm": return !sim.EngineRunning ? 0 : (sim.InPark ? 850 : 2450);
+            case "engine.oil_temp": return PreferCelsius ? sim.EngineOilTempC : (sim.EngineOilTempC * 9.0 / 5.0 + 32.0);
+            case "engine.coolant_temp": return PreferCelsius ? sim.EngineCoolantTempC : (sim.EngineCoolantTempC * 9.0 / 5.0 + 32.0);
+            case "engine.boost_psi": return ConvertBoostSimValue(!sim.EngineRunning ? 0.0 : (sim.InPark ? 0.0 : 11.4), u);
+            case "engine.power_hp": return !sim.EngineRunning ? 0 : (sim.InPark ? 18 : 165);
+            case "engine.torque_lbft": return !sim.EngineRunning ? 0 : (sim.InPark ? 22 : 215);
+            case "engine.g_long": return sim.InPark ? 0.0 : 0.24;
+            case "engine.g_lat": return sim.InPark ? 0.0 : 0.24;
+            case "engine.drive_mode": return ResolveDriveModeId(sim.EngineDriveMode);
+            case "engine.running": return sim.EngineRunning ? 1 : 0;
+            case "engine.mil": return sim.EngineMil ? 1 : 0;
+            case "engine.oil_status": return sim.EngineOilStatus;
+            case "fuel.level": return sim.FuelLevelPct;
+            case "fuel.disp_level": return sim.FuelLevelPct;
+            case "fuel.range": return ShouldUseMph(raw, u) ? Math.Round(sim.FuelRangeKm * 0.621371) : sim.FuelRangeKm;
+            case "fuel.avg_economy": return ConvertHevSimValue(sim.FuelAvgEconomyMpg, u);
+            case "fuel.low_warn": return sim.FuelLowWarn ? 1 : 0;
+            case "gear.position": return sim.InPark ? 0 : 5;
             case "seat_heat.driver": return sim.DriverSeatHeat;
             case "seat_heat.passenger": return sim.PassengerSeatHeat;
             case "seat_heat.rear_left": return sim.RearLeftSeatHeat;
@@ -1668,8 +2128,41 @@ public sealed class StudioCanvasControl : Border
             case "moving": return !sim.InPark && sim.SpeedKmh > 0 ? 1 : 0;
             case "driving.restricted": return sim.DrivingRestricted ? 1 : 0;
             case "battery12v.saver": return sim.Battery12vSaver;
+            case "map.active": return IsSimMapActive ? 1 : 0;
+            case "car.day_mode": return sim.DayMode ? 1 : 0;
             default: valid = false; return 0;
         }
+    }
+
+    private static int ResolveDriveModeId(string? mode) => (mode ?? "").Trim().ToUpperInvariant() switch
+    {
+        "NORMAL" => 0,
+        "SPORT" => 1,
+        "ECO" => 2,
+        "SMART" => 3,
+        "CUSTOM 1" or "CUSTOM" or "N CUSTOM" => 4,
+        "MY DRIVE" => 5,
+        "N" => 6,
+        "CUSTOM 2" or "N CUSTOM 2" => 13,
+        _ => 0
+    };
+
+    private static double ConvertBoostSimValue(double boostPsi, string? unitOverride)
+    {
+        string u = (unitOverride ?? "").Trim();
+        if (u.Contains("bar", StringComparison.OrdinalIgnoreCase)) return boostPsi * 0.0689476;
+        if (u.Contains("kpa", StringComparison.OrdinalIgnoreCase)) return boostPsi * 6.894757;
+        return boostPsi;
+    }
+
+    private static string FormatBoostSimValue(double boostPsi, string? unitOverride)
+    {
+        string u = (unitOverride ?? "").Trim();
+        if (u.Contains("bar", StringComparison.OrdinalIgnoreCase))
+            return $"{(boostPsi * 0.0689476).ToString("0.00", CultureInfo.InvariantCulture)} bar";
+        if (u.Contains("kpa", StringComparison.OrdinalIgnoreCase))
+            return $"{(boostPsi * 6.894757).ToString("0.0", CultureInfo.InvariantCulture)} kPa";
+        return $"{boostPsi.ToString("0.0", CultureInfo.InvariantCulture)} {(string.IsNullOrEmpty(u) ? "psi" : u)}";
     }
 
     private double ConvertHevSimValue(double baseMpg, string? unitOverride)
@@ -1784,6 +2277,30 @@ public sealed class StudioCanvasControl : Border
             "hev.secondary" => FormatHevSimValue(sim.HevSecondaryMpg, unitOverride),
             "hev.secondary_label" => sim.HevSecondaryLabel,
             "hev.unit" => PreferMph ? "MPG_US" : "km/L",
+            "engine.rpm" => $"{(!sim.EngineRunning ? 0 : (sim.InPark ? 850 : 2450)):0} {(string.IsNullOrEmpty(u) ? "rpm" : u)}",
+            "engine.oil_temp" => PreferCelsius
+                ? $"{sim.EngineOilTempC:0}{NormalizeTempUnitSuffix(unitOverride, true)}"
+                : $"{sim.EngineOilTempC * 9.0 / 5.0 + 32.0:0}{NormalizeTempUnitSuffix(unitOverride, false)}",
+            "engine.coolant_temp" => PreferCelsius
+                ? $"{sim.EngineCoolantTempC:0}{NormalizeTempUnitSuffix(unitOverride, true)}"
+                : $"{sim.EngineCoolantTempC * 9.0 / 5.0 + 32.0:0}{NormalizeTempUnitSuffix(unitOverride, false)}",
+            "engine.boost_psi" => FormatBoostSimValue(!sim.EngineRunning ? 0.0 : (sim.InPark ? 0.0 : 11.4), unitOverride),
+            "engine.power_hp" => $"{(!sim.EngineRunning ? 0 : (sim.InPark ? 18 : 165)):0} {(string.IsNullOrEmpty(u) ? "hp" : u)}",
+            "engine.torque_lbft" => $"{(!sim.EngineRunning ? 0 : (sim.InPark ? 22 : 215)):0} {(string.IsNullOrEmpty(u) ? "lb-ft" : u)}",
+            "engine.g_long" => $"{(sim.InPark ? 0.0 : 0.24).ToString("0.00", CultureInfo.InvariantCulture)} {(string.IsNullOrEmpty(u) ? "G" : u)}",
+            "engine.g_lat" => $"{(sim.InPark ? 0.0 : 0.24).ToString("0.00", CultureInfo.InvariantCulture)} {(string.IsNullOrEmpty(u) ? "G" : u)}",
+            "engine.drive_mode" => string.IsNullOrEmpty(u) ? sim.EngineDriveMode : $"{sim.EngineDriveMode} {u}",
+            "engine.running" => sim.EngineRunning ? "RUNNING" : "OFF",
+            "engine.mil" => sim.EngineMil ? "CHECK ENG" : "OK",
+            "engine.oil_status" => $"{sim.EngineOilStatus}{u}",
+            "fuel.level" => $"{sim.FuelLevelPct:0}{(string.IsNullOrEmpty(u) ? "%" : u)}",
+            "fuel.disp_level" => $"{sim.FuelLevelPct:0}{u}",
+            "fuel.range" => ShouldUseMph(rawKey, u)
+                ? $"{Math.Round(sim.FuelRangeKm * 0.621371):0} {(string.IsNullOrEmpty(u) ? "mi" : u)}"
+                : $"{sim.FuelRangeKm:0} {(string.IsNullOrEmpty(u) ? "km" : u)}",
+            "fuel.avg_economy" => FormatHevSimValue(sim.FuelAvgEconomyMpg, unitOverride),
+            "fuel.low_warn" => sim.FuelLowWarn ? "LOW" : "OK",
+            "gear.position" => sim.InPark ? "P" : "D",
             "profile.name" => "Driver 1",
             "seat_heat.driver" => string.IsNullOrEmpty(u) ? FormatLevel(sim.DriverSeatHeat) : $"{sim.DriverSeatHeat}{u}",
             "seat_heat.passenger" => string.IsNullOrEmpty(u) ? FormatLevel(sim.PassengerSeatHeat) : $"{sim.PassengerSeatHeat}{u}",
@@ -1795,6 +2312,9 @@ public sealed class StudioCanvasControl : Border
             "seat_state.passenger" => $"{(sim.PassengerSeatHeat > 0 ? sim.PassengerSeatHeat + 5 : sim.PassengerSeatVent > 0 ? sim.PassengerSeatVent + 2 : 2)}{u}",
             "seat_state.rear_left" => $"{(sim.RearLeftSeatHeat > 0 ? sim.RearLeftSeatHeat + 5 : 2)}{u}",
             "seat_state.rear_right" => $"{(sim.RearRightSeatHeat > 0 ? sim.RearRightSeatHeat + 5 : 2)}{u}",
+            "map.active" => IsSimMapActive ? "ACTIVE" : "OFF",
+            "map.source" => EffectiveSimMapSource,
+            "car.day_mode" => sim.DayMode ? "DAY" : "NIGHT",
             _ => "OK"
         };
     }
@@ -1856,9 +2376,9 @@ public sealed class StudioCanvasControl : Border
         };
     }
 
-    private Border BuildStyledBorder(LayoutNodeModel node, Rect rect)
+    private Border BuildStyledBorder(LayoutNodeModel node, Rect rect, WidgetStyleModel? styleOverride = null)
     {
-        var s = node.Style;
+        var s = styleOverride ?? GetEffectiveStyle(node);
         Color bgStart = ParseColor(s?.BgColor, Color.FromArgb(208, 18, 26, 38));
         IBrush bgBrush = bgStart != Colors.Transparent && !string.IsNullOrWhiteSpace(s?.BgEndColor)
             ? CreateAndroidMatchedGradient(bgStart, ParseColor(s!.BgEndColor, bgStart), s.GradientAngle ?? 135)

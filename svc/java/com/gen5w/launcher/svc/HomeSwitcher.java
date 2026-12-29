@@ -8,6 +8,7 @@ import android.os.SystemClock;
 import android.util.Base64;
 
 import com.gen5w.launcher.ipc.HybridEconomy;
+import com.gen5w.launcher.ipc.IceEngineNormalizer;
 import com.gen5w.launcher.ipc.TemperatureNormalizer;
 import com.gen5w.launcher.ipc.VehicleQueryClient;
 
@@ -62,7 +63,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class HomeSwitcher {
     static final String SOCKET_NAME = "gen5w_launcher_ctl";
     private static final String CUSTOM_PKG = "com.gen5w.launcher";
-    private static final int EXPECTED_APP_VERSION_CODE = 40;
+    private static final int EXPECTED_APP_VERSION_CODE = 41;
     private static final int MAX_IPC_LINE_BYTES = 16384;
     private static final long LOOP_TICK_MS = 2_000L;
     private static final long BOOT_GRACE_MS = 10_000L;
@@ -163,7 +164,8 @@ public final class HomeSwitcher {
     private static void restoreStockForUninstall(File dataDir) {
         try {
             PreferredHomeHelper helper = new PreferredHomeHelper();
-            if (PreferredHomeHelper.CUSTOM_HOME.equals(helper.resolveCurrentHome())) {
+            if (PreferredHomeHelper.isAnyCustomHome(helper.resolveCurrentHome())) {
+                helper.clearPackagePreferredActivities(CUSTOM_PKG);
                 helper.setPreferredHome(PreferredHomeHelper.STOCK_HOME);
                 helper.bringHomeToFront(PreferredHomeHelper.STOCK_HOME);
             }
@@ -205,6 +207,24 @@ public final class HomeSwitcher {
                 this.needsInitialChooserReset = true;
             }
             this.state.schemaVersion = 3;
+            this.store.save(this.state);
+        }
+        if (this.state.schemaVersion < 4) {
+            // One-time v0.6.5+ migration: Home activity renamed from .MainActivity to
+            // com.android.launcher3.view.Launcher. Preserve homeEnabled across the rename,
+            // clear stale transition strikes, and allow LEGACY_CUSTOM_HOME -> CUSTOM_HOME handoff.
+            boolean currentlyCustom = isCustomHomePreferred();
+            if (currentlyCustom) {
+                this.state.homeEnabled = true;
+                this.state.userChoseStock = false;
+            }
+            this.state.strikes = 0;
+            if ("boot_strikes".equals(this.state.trippedReason)
+                    || "watchdog_crashes".equals(this.state.trippedReason)) {
+                this.state.trippedReason = "";
+            }
+            this.state.lastEvent = "migrated_v065_launcher_component";
+            this.state.schemaVersion = 4;
             this.store.save(this.state);
         }
         if (!this.state.homeEnabled && !this.state.userChoseStock && this.state.trippedReason.isEmpty()) {
@@ -284,7 +304,7 @@ public final class HomeSwitcher {
                 synchronized (conditioningTickLock) {
                     conditioningTickLock.notifyAll();
                 }
-                directCar.stopHeldConditioningOnShutdown();
+                directCar.releaseOnShutdown();
                 boolean disabled = isModDisabled();
                 synchronized (HomeSwitcher.this) {
                     if (disabled) {
@@ -353,7 +373,8 @@ public final class HomeSwitcher {
         if (needsInitialChooserReset) {
             needsInitialChooserReset = false;
             ComponentName cur = pmHelper.resolveCurrentHome();
-            if (PreferredHomeHelper.CUSTOM_HOME.equals(cur)) {
+            if (PreferredHomeHelper.isAnyCustomHome(cur)) {
+                cur = migrateLegacyCustomHomeLocked(cur);
                 state.homeEnabled = true;
                 state.userChoseStock = false;
                 state.lastEvent = "detected_existing_custom_home";
@@ -368,8 +389,8 @@ public final class HomeSwitcher {
         }
 
         // Track the user's choice in Android's native Home Picker ("Select a Home app" -> Always).
-        ComponentName currentHome = pmHelper.resolveCurrentHome();
-        if (PreferredHomeHelper.CUSTOM_HOME.equals(currentHome) && deadmanDeadlineMs == 0L) {
+        ComponentName currentHome = migrateLegacyCustomHomeLocked(pmHelper.resolveCurrentHome());
+        if (PreferredHomeHelper.isAnyCustomHome(currentHome) && deadmanDeadlineMs == 0L) {
             chooserArmed = false;
             if (!state.homeEnabled || state.userChoseStock || !state.trippedReason.isEmpty()) {
                 state.homeEnabled = true;
@@ -396,7 +417,7 @@ public final class HomeSwitcher {
         if (!bootAutoChecked && now >= bootGraceDeadlineMs) {
             bootAutoChecked = true;
             maybeActivateAfterGrace(now);
-            currentHome = pmHelper.resolveCurrentHome();
+            currentHome = migrateLegacyCustomHomeLocked(pmHelper.resolveCurrentHome());
         }
 
         // Self-heal PreferredActivity if Android PackageManager cleared CATEGORY_HOME preference
@@ -413,6 +434,9 @@ public final class HomeSwitcher {
                 && !PreferredHomeHelper.CUSTOM_HOME.equals(currentHome)
                 && isAutoActivateAllowedBySetting()) {
             lastPreferredReassertMs = now;
+            if (PreferredHomeHelper.LEGACY_CUSTOM_HOME.equals(currentHome)) {
+                pmHelper.clearPackagePreferredActivities(CUSTOM_PKG);
+            }
             if (pmHelper.setPreferredHome(PreferredHomeHelper.CUSTOM_HOME)) {
                 procWatch.resetWatch();
                 state.lastEvent = "reasserted_custom_home";
@@ -428,7 +452,7 @@ public final class HomeSwitcher {
         // Layer 2: Clear boot strikes once custom Home stays healthy past HEALTH_CONFIRM_MS
         if (healthConfirmDeadlineMs > 0L && now >= healthConfirmDeadlineMs) {
             healthConfirmDeadlineMs = 0L;
-            if (PreferredHomeHelper.CUSTOM_HOME.equals(currentHome) && state.strikes > 0) {
+            if (PreferredHomeHelper.isAnyCustomHome(currentHome) && state.strikes > 0) {
                 state.strikes = 0;
                 state.lastEvent = "boot_health_verified";
                 store.save(state);
@@ -437,10 +461,33 @@ public final class HomeSwitcher {
         }
 
         // Layer 4: 60s crash watchdog
-        boolean customActive = PreferredHomeHelper.CUSTOM_HOME.equals(currentHome);
+        boolean customActive = PreferredHomeHelper.isAnyCustomHome(currentHome);
         if (procWatch.sampleAndCheckCrashLoop(now, customActive)) {
             revertLocked("watchdog_crashes", true, "Gen5W Home crashed repeatedly; restored stock Home");
         }
+    }
+
+    /**
+     * Automatically migrates a stale pre-0.6.5 preferred HOME entry (.MainActivity)
+     * to com.android.launcher3.view.Launcher once the updated APK is registered.
+     */
+    private ComponentName migrateLegacyCustomHomeLocked(ComponentName currentHome) {
+        if (!PreferredHomeHelper.LEGACY_CUSTOM_HOME.equals(currentHome)) {
+            return currentHome;
+        }
+        if (!pmHelper.isHomeComponentRegistered(PreferredHomeHelper.CUSTOM_HOME)) {
+            return currentHome;
+        }
+        System.out.println("[HomeSwitcher] migrating LEGACY_CUSTOM_HOME (.MainActivity) -> CUSTOM_HOME (com.android.launcher3.view.Launcher)");
+        pmHelper.clearPackagePreferredActivities(CUSTOM_PKG);
+        if (pmHelper.setPreferredHome(PreferredHomeHelper.CUSTOM_HOME)) {
+            pmHelper.bringHomeToFront(PreferredHomeHelper.CUSTOM_HOME);
+            procWatch.resetWatch();
+            state.lastEvent = "migrated_legacy_custom_home";
+            store.save(state);
+            return PreferredHomeHelper.CUSTOM_HOME;
+        }
+        return pmHelper.resolveCurrentHome();
     }
 
     private void maybeActivateAfterGrace(long now) {
@@ -576,7 +623,11 @@ public final class HomeSwitcher {
             }
             chooserArmed = false;
             needsInitialChooserReset = false;
-            if (!isCustomHomePreferred()) {
+            ComponentName resolvedBeforeConfirm = pmHelper.resolveCurrentHome();
+            if (!PreferredHomeHelper.CUSTOM_HOME.equals(resolvedBeforeConfirm)) {
+                if (PreferredHomeHelper.LEGACY_CUSTOM_HOME.equals(resolvedBeforeConfirm)) {
+                    pmHelper.clearPackagePreferredActivities(CUSTOM_PKG);
+                }
                 if (!pmHelper.setPreferredHome(PreferredHomeHelper.CUSTOM_HOME)) {
                     lastError = "IPackageManager.replacePreferredActivity failed";
                     return buildStatusJson(now, false, lastError);
@@ -632,7 +683,7 @@ public final class HomeSwitcher {
         j.put("ok", ok);
         j.put("message", message);
         j.put("activeHome", active == null ? "none" : active.flattenToShortString());
-        j.put("isCustomHome", PreferredHomeHelper.CUSTOM_HOME.equals(active));
+        j.put("isCustomHome", PreferredHomeHelper.isAnyCustomHome(active));
         j.put("homeEnabled", state.homeEnabled);
         j.put("autoActivateOnBoot", state.autoActivateOnBoot);
         j.put("strikes", state.strikes);
@@ -715,7 +766,8 @@ public final class HomeSwitcher {
         }
 
         DirectCarServiceBridge.CommandReply reply;
-        long waitMs = "projection_width".equals(carCmd) ? 21000L : CAR_CMD_TIMEOUT_MS;
+        // Two separate settings may need read-back and rollback. Keep normal commands fast.
+        long waitMs = "projection_width".equalsIgnoreCase(carCmd) ? 21_000L : CAR_CMD_TIMEOUT_MS;
         try {
             reply = future.get(waitMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException te) {
@@ -766,6 +818,7 @@ public final class HomeSwitcher {
             }
         }
         boolean changed;
+        boolean stillNeedsNMode;
         synchronized (vehiclePollLock) {
             changed = !extraVehicleKeys.equals(validKeys);
             if (changed) {
@@ -775,6 +828,10 @@ public final class HomeSwitcher {
                     vehiclePollLock.notifyAll();
                 }
             }
+            stillNeedsNMode = IceEngineNormalizer.isNModeRequested(extraVehicleKeys);
+        }
+        if (!stillNeedsNMode) {
+            directCar.unregisterNModeListenerIfRegistered();
         }
         JSONObject j = new JSONObject();
         j.put("ok", true);
@@ -1152,6 +1209,7 @@ public final class HomeSwitcher {
                                         && state.trippedReason.isEmpty();
                             }
                             if (shouldRestoreCustom) {
+                                pmHelper.clearPackagePreferredActivities(CUSTOM_PKG);
                                 if (pmHelper.setPreferredHome(PreferredHomeHelper.CUSTOM_HOME)) {
                                     synchronized (HomeSwitcher.this) {
                                         procWatch.resetWatch();
@@ -1172,7 +1230,13 @@ public final class HomeSwitcher {
                 } catch (Throwable t) {
                     System.err.println("[HomeSwitcher] syncModApkIfNeeded error: " + t);
                 } finally {
-                    apkSyncInProgress = false;
+                    synchronized (HomeSwitcher.this) {
+                        procWatch.resetWatch();
+                        if (healthConfirmDeadlineMs > 0L || state.strikes > 0) {
+                            healthConfirmDeadlineMs = SystemClock.elapsedRealtime() + HEALTH_CONFIRM_MS;
+                        }
+                        apkSyncInProgress = false;
+                    }
                 }
             }
         }, "home-switcher-apksync");
@@ -1188,6 +1252,7 @@ public final class HomeSwitcher {
                 while (running) {
                     long checkNow = SystemClock.elapsedRealtime();
                     if (lastVehicleDemandMs <= 0L || (checkNow - lastVehicleDemandMs) > VEHICLE_DEMAND_WINDOW_MS) {
+                        directCar.onTelemetryDemandIdle();
                         synchronized (vehiclePollLock) {
                             if (!running) {
                                 break;
@@ -1224,6 +1289,7 @@ public final class HomeSwitcher {
                             if (extFresh != null) {
                                 // A different theme can request only a subset of the previous sample.
                                 HybridEconomy.clear(directExtValues);
+                                IceEngineNormalizer.clearIceKeys(directExtValues);
                                 directExtValues.putAll(extFresh);
                             }
                             publishMergedVehicleLocked();
@@ -1307,7 +1373,7 @@ public final class HomeSwitcher {
     }
 
     private boolean isCustomHomePreferred() {
-        return PreferredHomeHelper.CUSTOM_HOME.equals(pmHelper.resolveCurrentHome());
+        return PreferredHomeHelper.isAnyCustomHome(pmHelper.resolveCurrentHome());
     }
 
     private boolean isModDisabled() {

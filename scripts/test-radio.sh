@@ -3,9 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${ANDROID_JAR:?Set ANDROID_JAR to the Android 28 platform jar}"
+case "$(uname -s)" in
+    MINGW*|CYGWIN*|MSYS*) SEP=';'; norm() { cygpath -m "$1"; } ;;
+    *) SEP=':'; norm() { printf '%s' "$1"; } ;;
+esac
 b=$(mktemp -d "${TMPDIR:-/tmp}/gen5w-radio.XXXXXX")
 trap 'rm -rf "$b"' EXIT
 mkdir -p "$b/api" "$b/classes" "$b/service" "$b/host"
+B=$(norm "$b")
+AJAR=$(norm "$ANDROID_JAR")
 # Only these two generated resource IDs are referenced by the launcher.
 cat > "$b/R.java" <<'JAVA'
 package com.gen5w.launcher;
@@ -19,24 +25,12 @@ find stubs -name '*.java' > "$b/api.list"
 find shared/java app/java -name '*.java' > "$b/app.list"
 find shared/java svc/java -name '*.java' > "$b/service.list"
 compile() { javac --release 8 -encoding UTF-8 "$@"; }
-compile -cp "$ANDROID_JAR" -d "$b/api" @"$b/api.list"
-compile -cp "$ANDROID_JAR:$b/api" -d "$b/classes" "$b/R.java" @"$b/app.list"
-compile -cp "$ANDROID_JAR" -d "$b/service" @"$b/service.list"
+compile -cp "$AJAR" -d "$B/api" @"$B/api.list"
+compile -cp "$AJAR${SEP}$B/api" -d "$B/classes" "$B/R.java" @"$B/app.list"
+compile -cp "$AJAR" -d "$B/service" @"$B/service.list"
 test ! -d "$b/classes/com/hkmc"
-compile -cp "$b/classes" -d "$b/host" tests/host/{HybridEconomyTest,VisibilityRuleEvaluatorTest}.java
+compile -cp "$B/classes" -d "$B/host" tests/host/{HybridEconomyTest,VisibilityRuleEvaluatorTest}.java
 for suite in com.gen5w.launcher.ipc.HybridEconomyTest VisibilityRuleEvaluatorTest; do
-    java -ea -cp "$b/host:$b/classes" "$suite"
+    java -ea -cp "$B/host${SEP}$B/classes" "$suite"
 done
 bash simulation/run.sh "$b"
-
-# Optional integration checks against an existing Sonata theme ZIP.
-if (( $# )); then
-    find tests/host/stubs tests/nature -name '*.java' > "$b/fixture.list"
-    cpHost="$b/host:$b/test:$b/classes:$ANDROID_JAR"
-    compile -cp "$cpHost" -d "$b/host" @"$b/fixture.list" tests/QuietPageTest.java
-    for theme in "$@"; do
-        target=$(mktemp -d "$b/theme.XXXXXX")
-        java -ea -cp "$cpHost" com.gen5w.launcher.QuietPageTest "$theme" "$target"
-        java -ea -Djava.awt.headless=true -cp "$cpHost" com.gen5w.launcher.media.NatureZipTest "$theme"
-    done
-fi

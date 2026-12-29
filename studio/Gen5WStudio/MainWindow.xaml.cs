@@ -106,8 +106,14 @@ public partial class MainWindow : Window
         PresetCombo.ItemsSource = PresetCatalog.ActionPresets;
         VisibilityPresetCombo.ItemsSource = PresetCatalog.VisibilityPresets;
         IdleEffectCombo.ItemsSource = PresetCatalog.IdleEffects;
+        TileAnimSpeedKeyCombo.ItemsSource = PresetCatalog.AnimSpeedKeySuggestions;
+        BgAnimSpeedKeyCombo.ItemsSource = PresetCatalog.AnimSpeedKeySuggestions;
         BgModeCombo.ItemsSource = PresetCatalog.BackgroundTypes;
         PackCategoryCombo.ItemsSource = PresetCatalog.ThemeCategories;
+        MapPhoneNightPresetCombo.ItemsSource = PresetCatalog.MapTintPresets;
+        MapPhoneDayPresetCombo.ItemsSource = PresetCatalog.MapTintPresets;
+        MapCarNightPresetCombo.ItemsSource = PresetCatalog.MapTintPresets;
+        MapCarDayPresetCombo.ItemsSource = PresetCatalog.MapTintPresets;
         RefreshIconsDropdown();
         RefreshFontsDropdown();
         InitColorPickers();
@@ -171,6 +177,16 @@ public partial class MainWindow : Window
         AttachColorPicker(BgSecondaryBox, "#FF0D1E34", applyMeta);
         AttachColorPicker(BgAccentBox, "#FF195F91", applyMeta);
         AttachColorPicker(BgDimBox, "#48060B12", applyMeta);
+
+        AttachColorPicker(DayBgColorBox, "#E8F1F5F9", applyNode);
+        AttachColorPicker(DayTextColorBox, "#FF0F172A", applyNode);
+        AttachColorPicker(DayBorderColorBox, "#550284C7", applyNode);
+        AttachColorPicker(DayAccentColorBox, "#FF0284C7", applyNode);
+
+        AttachColorPicker(BgDayPrimaryBox, "#FFF1F5F9", applyMeta);
+        AttachColorPicker(BgDaySecondaryBox, "#FFE2E8F0", applyMeta);
+        AttachColorPicker(BgDayAccentBox, "#FF38BDF8", applyMeta);
+        AttachColorPicker(BgDayDimBox, "#24000000", applyMeta);
     }
 
     private void AttachColorPicker(TextBox box, string defaultSeedHex, Action applyEdit)
@@ -653,6 +669,22 @@ public partial class MainWindow : Window
             BgSecondaryBox.Text = currentPack.Background.SecondaryColor;
             BgAccentBox.Text = currentPack.Background.AccentColor;
             BgDimBox.Text = currentPack.Background.DimColor ?? "#48060B12";
+            BgDayPrimaryBox.Text = currentPack.Background.Day?.PrimaryColor ?? "";
+            BgDaySecondaryBox.Text = currentPack.Background.Day?.SecondaryColor ?? "";
+            BgDayAccentBox.Text = currentPack.Background.Day?.AccentColor ?? "";
+            BgDayDimBox.Text = currentPack.Background.Day?.DimColor ?? "";
+            BgDayBitmapBox.Text = currentPack.Background.Type == "animated_frames"
+                ? (currentPack.Background.Day?.FramesDir ?? "")
+                : (currentPack.Background.Day?.BitmapAsset ?? "");
+            BgAnimSpeedKeyCombo.Text = currentPack.Background.AnimSpeedKey ?? "";
+            BgAnimMinFpsBox.Text = currentPack.Background.AnimMinFps?.ToString(CultureInfo.InvariantCulture) ?? "";
+            BgAnimMaxFpsBox.Text = currentPack.Background.AnimMaxFps?.ToString(CultureInfo.InvariantCulture) ?? "";
+            BgAnimRangeMinBox.Text = currentPack.Background.AnimSpeedRange is { Length: 2 }
+                ? currentPack.Background.AnimSpeedRange[0].ToString(CultureInfo.InvariantCulture)
+                : "";
+            BgAnimRangeMaxBox.Text = currentPack.Background.AnimSpeedRange is { Length: 2 }
+                ? currentPack.Background.AnimSpeedRange[1].ToString(CultureInfo.InvariantCulture)
+                : "";
 
             HierarchyTree.ItemsSource = null;
             RestoreExpandedStates(currentPack.Root, expandedSnapshot);
@@ -873,6 +905,10 @@ public partial class MainWindow : Window
 
                 if (!isPageIndWidget)
                 {
+                    ClockFormatBox.Text = node.ClockFormat ?? "";
+                    ClockFormatPlaceholder.Visibility = string.IsNullOrEmpty(ClockFormatBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+                    ClockUppercaseCheck.IsChecked = node.ClockUppercase;
+
                     TitleBox.Text = node.Title ?? "";
                     SubtitleBox.Text = node.Subtitle ?? "";
                     BadgeBox.Text = node.BadgeText ?? "";
@@ -907,6 +943,23 @@ public partial class MainWindow : Window
                     IconSizeBox.Text = node.Style?.IconSizePx?.ToString() ?? "";
                     IconTintBox.Text = node.Style?.IconTint ?? "";
                     SelectMatchingComboItem(ScaleTypeCombo, node.ScaleType ?? "fit");
+
+                    if (kind == "live_map")
+                    {
+                        SelectComboByTag(MapSourceCombo, node.MapSource ?? "");
+                        SelectComboByTag(MapFallbackScaleCombo, string.Equals(node.ScaleType, "fit", StringComparison.OrdinalIgnoreCase) ? "fit" : "cover");
+                        MapFallbackBox.Text = !string.IsNullOrWhiteSpace(node.BitmapAsset) ? node.BitmapAsset : (node.Icon ?? "");
+                        MapMaskBox.Text = node.Style?.MapMask ?? "";
+                        MapMaskCarBox.Text = node.Style?.MapMaskCar ?? "";
+                        MapPhoneNightMatrixBox.Text = PresetCatalog.FormatColorMatrix(node.Style?.PhoneColorMatrix);
+                        MapPhoneDayMatrixBox.Text = PresetCatalog.FormatColorMatrix(node.Style?.PhoneDayColorMatrix);
+                        MapCarNightMatrixBox.Text = PresetCatalog.FormatColorMatrix(node.Style?.CarColorMatrix);
+                        MapCarDayMatrixBox.Text = PresetCatalog.FormatColorMatrix(node.Style?.CarDayColorMatrix);
+                        MapPhoneNightPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(node.Style?.PhoneColorMatrix);
+                        MapPhoneDayPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(node.Style?.PhoneDayColorMatrix);
+                        MapCarNightPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(node.Style?.CarColorMatrix);
+                        MapCarDayPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(node.Style?.CarDayColorMatrix);
+                    }
                 }
             }
 
@@ -979,6 +1032,15 @@ public partial class MainWindow : Window
             RadiusBox.Foreground = node.Style?.CornerRadiusPx.HasValue == true ? ExplicitValueBrush : AutoValueBrush;
             OpacityBox.Text = node.Style?.Opacity?.ToString(CultureInfo.InvariantCulture) ?? "";
             TileAnimBox.Text = node.Style?.BgAnimAsset ?? node.Style?.BgBitmapAsset ?? "";
+            TileAnimSpeedKeyCombo.Text = node.Style?.AnimSpeedKey ?? "";
+            TileAnimMinFpsBox.Text = node.Style?.AnimMinFps?.ToString(CultureInfo.InvariantCulture) ?? "";
+            TileAnimMaxFpsBox.Text = node.Style?.AnimMaxFps?.ToString(CultureInfo.InvariantCulture) ?? "";
+            TileAnimRangeMinBox.Text = node.Style?.AnimSpeedRange is { Length: 2 }
+                ? node.Style.AnimSpeedRange[0].ToString(CultureInfo.InvariantCulture)
+                : "";
+            TileAnimRangeMaxBox.Text = node.Style?.AnimSpeedRange is { Length: 2 }
+                ? node.Style.AnimSpeedRange[1].ToString(CultureInfo.InvariantCulture)
+                : "";
             IdleEffectCombo.SelectedItem = node.Animation?.IdleEffect ?? "none";
             TransparentCheck.IsChecked = node.Style?.Transparent == true;
 
@@ -986,6 +1048,18 @@ public partial class MainWindow : Window
             inspectorLastBorderColorText = BorderColorBox.Text.Trim();
             inspectorLastAccentColorText = AccentColorBox.Text.Trim();
             inspectorLastRadiusText = RadiusBox.Text.Trim();
+
+            DayBgColorBox.Text = node.Day?.Style?.BgColor ?? "";
+            DayTextColorBox.Text = node.Day?.Style?.TextColor ?? "";
+            DayBorderColorBox.Text = node.Day?.Style?.BorderColor ?? "";
+            DayAccentColorBox.Text = node.Day?.Style?.AccentColor ?? "";
+            bool usesNodeDayImg = !node.IsPanel && kind is "image" or "icon" or "tile" or "live_map" or "action_pill" or "ev_hero";
+            DayImageLabel.Text = usesNodeDayImg
+                ? "Day Image / Fallback (day.bitmapAsset)"
+                : "Day Card Bg Image (day.style.bgBitmapAsset)";
+            DayImageBox.Text = usesNodeDayImg
+                ? (node.Day?.BitmapAsset ?? node.Day?.Icon ?? "")
+                : (node.Day?.Style?.BgBitmapAsset ?? "");
 
             UpdateInspectorFieldVisibility(node);
         }
@@ -1008,6 +1082,7 @@ public partial class MainWindow : Window
         {
             GeometrySectionGroup.Visibility = Visibility.Collapsed;
             StyleSectionGroup.Visibility = Visibility.Collapsed;
+            DayOverrideFieldsGroup.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -1052,12 +1127,16 @@ public partial class MainWindow : Window
             bool isBadge = kind == "telemetry_badge";
             bool isClock = kind == "clock";
             bool isMedia = kind is "icon" or "image";
+            bool isLiveMap = kind == "live_map";
             bool isSwitcher = kind == "switcher_status";
             bool isTile = kind == "tile";
             bool isPill = kind == "action_pill";
             bool isHero = kind == "ev_hero";
 
-            bool showContentSection = !(isClock || isSwitcher);
+            LiveMapFieldsGroup.Visibility = isLiveMap ? Visibility.Visible : Visibility.Collapsed;
+            ClockFieldsGroup.Visibility = isClock ? Visibility.Visible : Visibility.Collapsed;
+
+            bool showContentSection = !(isClock || isSwitcher || isLiveMap);
             ContentSensorSection.Visibility = showContentSection ? Visibility.Visible : Visibility.Collapsed;
             if (showContentSection)
             {
@@ -1089,8 +1168,8 @@ public partial class MainWindow : Window
             }
 
             // Typography & Alignment
-            bool showFont = !isMedia;
-            bool showAlign = true;
+            bool showFont = !isMedia && !isLiveMap;
+            bool showAlign = !isLiveMap;
             TypographySection.Visibility = (showFont || showAlign) ? Visibility.Visible : Visibility.Collapsed;
             TypographyHeaderText.Text = (!showFont && showAlign) ? "Alignment" : "Typography (Independent per Element)";
             FontRow.Visibility = showFont ? Visibility.Visible : Visibility.Collapsed;
@@ -1100,16 +1179,19 @@ public partial class MainWindow : Window
                 SetGridColumnVisible(TitleSizeCol, TitleSizeCell, true, 1.0);
                 SetGridColumnVisible(SubSizeCol, SubSizeCell, !isBar, 1.0);
             }
-            TextColorsAlignRow.Visibility = Visibility.Visible;
-            SetGridColumnVisible(TextColorCol, TextColorCell, showFont, 1.0);
-            SetGridColumnVisible(SubColorCol, SubColorCell, showFont && !isBar, 1.0);
-            SetGridColumnVisible(AlignHCol, AlignHCell, true, 1.0);
-            SetGridColumnVisible(AlignVCol, AlignVCell, true, 1.0);
+            TextColorsAlignRow.Visibility = showAlign ? Visibility.Visible : Visibility.Collapsed;
+            if (showAlign)
+            {
+                SetGridColumnVisible(TextColorCol, TextColorCell, showFont, 1.0);
+                SetGridColumnVisible(SubColorCol, SubColorCell, showFont && !isBar, 1.0);
+                SetGridColumnVisible(AlignHCol, AlignHCell, true, 1.0);
+                SetGridColumnVisible(AlignVCol, AlignVCell, true, 1.0);
+            }
 
             // Icon / Ring Size / Image Asset
             bool showIconAsset = isMedia || isTile || isPill || isHero;
             bool showIconProps = isMedia || isTile || isPill || isRing || isHero;
-            IconImageSection.Visibility = (showIconAsset || showIconProps) ? Visibility.Visible : Visibility.Collapsed;
+            IconImageSection.Visibility = (!isLiveMap && (showIconAsset || showIconProps)) ? Visibility.Visible : Visibility.Collapsed;
             bool isAlbumArt = isMedia && string.Equals(node.TelemetryKey?.Trim(), "media.art", StringComparison.OrdinalIgnoreCase);
             IconHeaderText.Text = isRing && !showIconAsset
                 ? "Gauge Dimensions"
@@ -1172,6 +1254,7 @@ public partial class MainWindow : Window
             SetGridColumnVisible(IdleEffectCol, IdleEffectCell, false, 1.0);
 
             TileAnimRow.Visibility = Visibility.Collapsed;
+            TileAnimSpeedGroup.Visibility = Visibility.Collapsed;
             TransparentCheck.Visibility = Visibility.Collapsed;
         }
         else
@@ -1189,9 +1272,12 @@ public partial class MainWindow : Window
             SetGridColumnVisible(OpacityCol, OpacityCell, true, 1.0);
             SetGridColumnVisible(IdleEffectCol, IdleEffectCell, true, 1.0);
 
-            TileAnimRow.Visibility = (!node.IsPanel && kind == "progress_bar") ? Visibility.Collapsed : Visibility.Visible;
+            TileAnimRow.Visibility = (!node.IsPanel && kind is "progress_bar" or "live_map") ? Visibility.Collapsed : Visibility.Visible;
+            TileAnimSpeedGroup.Visibility = TileAnimRow.Visibility;
             TransparentCheck.Visibility = Visibility.Visible;
         }
+
+        DayOverrideFieldsGroup.Visibility = (isRoot || isSpacer || isPageInd) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void CommitInspectorToSelectedNode()
@@ -1266,6 +1352,11 @@ public partial class MainWindow : Window
         else if (WidgetFieldsGroup.Visibility == Visibility.Visible)
         {
             selectedNode.Kind = NodeTypeCombo.SelectedItem?.ToString() ?? selectedNode.Kind;
+            if (ClockFieldsGroup.Visibility == Visibility.Visible)
+            {
+                selectedNode.ClockFormat = NullIfEmpty(ClockFormatBox.Text);
+                selectedNode.ClockUppercase = ClockUppercaseCheck.IsChecked == true;
+            }
             if (ContentSensorSection.Visibility == Visibility.Visible)
             {
                 if (TitleFieldGroup.Visibility == Visibility.Visible)
@@ -1336,6 +1427,47 @@ public partial class MainWindow : Window
                 selectedNode.Style.TextAlign = (AlignCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "left";
             if (AlignVCell.Visibility == Visibility.Visible)
                 selectedNode.Style.VerticalAlign = NullIfEmpty((VAlignCombo.SelectedItem as ComboBoxItem)?.Content?.ToString());
+
+            if (LiveMapFieldsGroup.Visibility == Visibility.Visible)
+            {
+                string? mapSrcTag = NullIfEmpty((MapSourceCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString());
+                selectedNode.MapSource = mapSrcTag is "car" or "phone" ? mapSrcTag : null;
+                selectedNode.ScaleType = NullIfEmpty((MapFallbackScaleCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString()) ?? "cover";
+
+                string? fbAsset = NullIfEmpty(MapFallbackBox.Text);
+                if (fbAsset != null && fbAsset.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedNode.Icon = fbAsset;
+                    selectedNode.BitmapAsset = null;
+                }
+                else
+                {
+                    selectedNode.BitmapAsset = fbAsset;
+                    selectedNode.Icon = null;
+                }
+
+                selectedNode.Style.MapMask = NullIfEmpty(MapMaskBox.Text);
+                selectedNode.Style.MapMaskCar = NullIfEmpty(MapMaskCarBox.Text);
+
+                if (PresetCatalog.TryParseColorMatrix(MapPhoneNightMatrixBox.Text, out double[]? pn))
+                    selectedNode.Style.PhoneColorMatrix = pn;
+                if (PresetCatalog.TryParseColorMatrix(MapPhoneDayMatrixBox.Text, out double[]? pd))
+                    selectedNode.Style.PhoneDayColorMatrix = pd;
+                if (PresetCatalog.TryParseColorMatrix(MapCarNightMatrixBox.Text, out double[]? cn))
+                    selectedNode.Style.CarColorMatrix = cn;
+                if (PresetCatalog.TryParseColorMatrix(MapCarDayMatrixBox.Text, out double[]? cd))
+                    selectedNode.Style.CarDayColorMatrix = cd;
+
+                suppressEvents = true;
+                try
+                {
+                    MapPhoneNightPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(selectedNode.Style.PhoneColorMatrix);
+                    MapPhoneDayPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(selectedNode.Style.PhoneDayColorMatrix);
+                    MapCarNightPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(selectedNode.Style.CarColorMatrix);
+                    MapCarDayPresetCombo.SelectedItem = PresetCatalog.FindMatchingMapTintPreset(selectedNode.Style.CarDayColorMatrix);
+                }
+                finally { suppressEvents = false; }
+            }
         }
         else
         {
@@ -1460,6 +1592,16 @@ public partial class MainWindow : Window
                 }
             }
 
+            if (TileAnimSpeedGroup.Visibility == Visibility.Visible)
+            {
+                selectedNode.Style.AnimSpeedKey = NullIfEmpty(TileAnimSpeedKeyCombo.Text);
+                selectedNode.Style.AnimMinFps = ClockFormatHelper.NormalizeAnimMinFps(ParseOptDouble(TileAnimMinFpsBox.Text));
+                selectedNode.Style.AnimMaxFps = ClockFormatHelper.NormalizeAnimMaxFps(ParseOptDouble(TileAnimMaxFpsBox.Text));
+                selectedNode.Style.AnimSpeedRange = ClockFormatHelper.BuildAnimSpeedRange(
+                    ParseOptDouble(TileAnimRangeMinBox.Text),
+                    ParseOptDouble(TileAnimRangeMaxBox.Text));
+            }
+
             if (IdleEffectCell.Visibility == Visibility.Visible)
             {
                 string fx = IdleEffectCombo.SelectedItem?.ToString() ?? "none";
@@ -1472,6 +1614,47 @@ public partial class MainWindow : Window
                     selectedNode.Animation ??= new AnimationSpecModel();
                     selectedNode.Animation.IdleEffect = fx;
                 }
+            }
+        }
+
+        if (DayOverrideFieldsGroup.Visibility == Visibility.Visible)
+        {
+            string? dBg = NullIfEmpty(DayBgColorBox.Text);
+            string? dTxt = NullIfEmpty(DayTextColorBox.Text);
+            string? dBdr = NullIfEmpty(DayBorderColorBox.Text);
+            string? dAcc = NullIfEmpty(DayAccentColorBox.Text);
+            string? dImg = NullIfEmpty(DayImageBox.Text);
+            string curKind = (selectedNode.Kind ?? "tile").ToLowerInvariant();
+            bool usesNodeDayImg = !selectedNode.IsPanel && curKind is "image" or "icon" or "tile" or "live_map" or "action_pill" or "ev_hero";
+
+            bool anyEdited = dBg != null || dTxt != null || dBdr != null || dAcc != null || dImg != null;
+            if (selectedNode.Day != null || anyEdited)
+            {
+                selectedNode.Day ??= new NodeDayOverrideModel();
+                selectedNode.Day.Style ??= new WidgetStyleModel();
+                selectedNode.Day.Style.BgColor = dBg;
+                selectedNode.Day.Style.TextColor = dTxt;
+                selectedNode.Day.Style.BorderColor = dBdr;
+                selectedNode.Day.Style.AccentColor = dAcc;
+                if (usesNodeDayImg)
+                {
+                    if (dImg != null && dImg.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedNode.Day.Icon = dImg;
+                        selectedNode.Day.BitmapAsset = null;
+                    }
+                    else
+                    {
+                        selectedNode.Day.BitmapAsset = dImg;
+                        if (dImg == null) selectedNode.Day.Icon = null;
+                    }
+                }
+                else
+                {
+                    selectedNode.Day.Style.BgBitmapAsset = dImg;
+                }
+                selectedNode.Day.Normalize();
+                if (selectedNode.Day.IsEmpty) selectedNode.Day = null;
             }
         }
 
@@ -2114,6 +2297,9 @@ public partial class MainWindow : Window
         sim.Charging = ChargingCheck.IsChecked == true;
         sim.InPark = ParkCheck.IsChecked == true;
         if (MediaPlayCheck != null) sim.MediaPlaying = MediaPlayCheck.IsChecked == true;
+        if (DayModeCheck != null) sim.DayMode = DayModeCheck.IsChecked == true;
+        if (SimMapSourceCombo?.SelectedItem is ComboBoxItem mapItem && mapItem.Tag is string mapSrcTag)
+            sim.MapSource = mapSrcTag;
         if (!sim.InPark && sim.SpeedKmh == 0) sim.SpeedKmh = 45;
         UpdateSimReadouts();
         if (!HasActiveTheme) return;
@@ -2126,13 +2312,20 @@ public partial class MainWindow : Window
         RefreshThemeSelectorCombo(workspace.WorkspaceDir);
     }
 
+    private void OnSimMapSourceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        OnSimChanged(sender, e);
+    }
+
     private void UpdatePackHeaderLabel()
     {
         bool bar = currentPack.Tokens.ShowSystemBar;
         string vp = bar ? "1920x630 (90px OEM Bar, scaleY=0.875)" : "1920x720 (Fullscreen 1.0x)";
         string spdU = string.Equals(currentPack.Tokens.SpeedUnit, "mph", StringComparison.OrdinalIgnoreCase) ? "MPH" : "km/h";
         string tmpU = string.Equals(currentPack.Tokens.TempUnit, "C", StringComparison.OrdinalIgnoreCase) ? "\u00B0C" : "\u00B0F";
-        PackHeaderText.Text = $"{currentPack.Name} \u2022 {vp} \u2022 {spdU} / {tmpU} \u2022 format v{currentPack.FormatVersion}";
+        string lookTag = sim.DayMode ? "DAY" : "NIGHT";
+        PackHeaderText.Text = $"{currentPack.Name} \u2022 {vp} \u2022 {spdU} / {tmpU} \u2022 {lookTag} \u2022 format v{currentPack.FormatVersion}";
     }
 
     private void PopulateIndicatorInspector(LayoutNodeModel node)
@@ -2252,6 +2445,56 @@ public partial class MainWindow : Window
     private void OnInspectorTextApplied(object sender, RoutedEventArgs e) => CommitInspectorToSelectedNode();
     private void OnApplyInspectorButtonClick(object sender, RoutedEventArgs e) => CommitInspectorToSelectedNode();
 
+    private void OnClockFormatTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ClockFormatPlaceholder != null)
+            ClockFormatPlaceholder.Visibility = string.IsNullOrEmpty(ClockFormatBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnClearTileAnimSpeedClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        suppressEvents = true;
+        try
+        {
+            TileAnimSpeedKeyCombo.Text = "";
+            TileAnimMinFpsBox.Text = "";
+            TileAnimMaxFpsBox.Text = "";
+            TileAnimRangeMinBox.Text = "";
+            TileAnimRangeMaxBox.Text = "";
+        }
+        finally { suppressEvents = false; }
+        CommitInspectorToSelectedNode();
+    }
+
+    private void OnBgAnimSpeedKeyChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (suppressEvents) return;
+        if (e.AddedItems.Count > 0 && e.AddedItems[0] != null)
+        {
+            suppressEvents = true;
+            try { BgAnimSpeedKeyCombo.Text = e.AddedItems[0]?.ToString() ?? ""; }
+            finally { suppressEvents = false; }
+        }
+        OnThemeMetaApplied(sender, e);
+    }
+
+    private void OnClearBgAnimSpeedClick(object sender, RoutedEventArgs e)
+    {
+        if (!HasActiveTheme) return;
+        suppressEvents = true;
+        try
+        {
+            BgAnimSpeedKeyCombo.Text = "";
+            BgAnimMinFpsBox.Text = "";
+            BgAnimMaxFpsBox.Text = "";
+            BgAnimRangeMinBox.Text = "";
+            BgAnimRangeMaxBox.Text = "";
+        }
+        finally { suppressEvents = false; }
+        OnThemeMetaApplied(sender, e);
+    }
+
     private void OnBgModeChanged(object sender, SelectionChangedEventArgs e) => OnThemeMetaApplied(sender, e);
 
     private void OnPackMetaComboChanged(object sender, SelectionChangedEventArgs e) => OnThemeMetaApplied(sender, e);
@@ -2299,6 +2542,34 @@ public partial class MainWindow : Window
         string dimTrim = BgDimBox.Text.Trim();
         currentPack.Background.DimColor = string.IsNullOrEmpty(dimTrim) ? "#00000000" : dimTrim;
 
+        string? bgDayP = NullIfEmpty(BgDayPrimaryBox.Text);
+        string? bgDayS = NullIfEmpty(BgDaySecondaryBox.Text);
+        string? bgDayA = NullIfEmpty(BgDayAccentBox.Text);
+        string? bgDayD = NullIfEmpty(BgDayDimBox.Text);
+        string? bgDayAsset = NullIfEmpty(BgDayBitmapBox.Text);
+        bool anyBgDay = bgDayP != null || bgDayS != null || bgDayA != null || bgDayD != null || bgDayAsset != null;
+        if (currentPack.Background.Day != null || anyBgDay)
+        {
+            currentPack.Background.Day ??= new BackgroundDayOverrideModel();
+            currentPack.Background.Day.PrimaryColor = bgDayP;
+            currentPack.Background.Day.SecondaryColor = bgDayS;
+            currentPack.Background.Day.AccentColor = bgDayA;
+            currentPack.Background.Day.DimColor = bgDayD;
+            if (currentPack.Background.Type == "animated_frames")
+                currentPack.Background.Day.FramesDir = bgDayAsset;
+            else
+                currentPack.Background.Day.BitmapAsset = bgDayAsset;
+            currentPack.Background.Day.NormalizeAliases();
+            if (currentPack.Background.Day.IsEmpty) currentPack.Background.Day = null;
+        }
+
+        currentPack.Background.AnimSpeedKey = NullIfEmpty(BgAnimSpeedKeyCombo.Text);
+        currentPack.Background.AnimMinFps = ClockFormatHelper.NormalizeAnimMinFps(ParseOptDouble(BgAnimMinFpsBox.Text));
+        currentPack.Background.AnimMaxFps = ClockFormatHelper.NormalizeAnimMaxFps(ParseOptDouble(BgAnimMaxFpsBox.Text));
+        currentPack.Background.AnimSpeedRange = ClockFormatHelper.BuildAnimSpeedRange(
+            ParseOptDouble(BgAnimRangeMinBox.Text),
+            ParseOptDouble(BgAnimRangeMaxBox.Text));
+
         UpdateSimReadouts();
         UpdatePackHeaderLabel();
         StudioCanvas.RebuildScene();
@@ -2325,11 +2596,13 @@ public partial class MainWindow : Window
         if (panel.Layout == "freeform" && widget.Bounds == null)
         {
             double defW = widget.Width is > 0 ? widget.Width.Value
-                        : (widget.Kind == "progress_bar" ? 320
+                        : (widget.Kind == "live_map" ? 640
+                        : widget.Kind == "progress_bar" ? 320
                         : widget.Kind == "page_indicator" ? 360
                         : (widget.Kind is "icon" or "image" ? 96 : (widget.Layout == "pager" ? 900 : (widget.IsPanel ? 380 : 320))));
             double defH = widget.Height is > 0 ? widget.Height.Value
-                        : (widget.Kind == "progress_bar" ? 28
+                        : (widget.Kind == "live_map" ? 380
+                        : widget.Kind == "progress_bar" ? 28
                         : widget.Kind == "page_indicator" ? 44
                         : (widget.Kind is "icon" or "image" ? 96 : (widget.Layout == "pager" ? 420 : (widget.IsPanel ? 240 : 120))));
             double pInnerW = StudioCanvas.TryGetPanelInnerRefRect(panel, out Rect pInner) ? pInner.Width : (currentPack.ReferenceWidth);
@@ -2419,8 +2692,167 @@ public partial class MainWindow : Window
     private void OnAddPresetEvHeroClick(object sender, RoutedEventArgs e) => AddWidgetToTargetPanel(PresetCatalog.CreatePresetEvHeroPanel());
     private void OnAddPresetTileClick(object sender, RoutedEventArgs e) => AddWidgetToTargetPanel(PresetCatalog.CreatePresetActionTilePanel());
     private void OnAddPresetPillClick(object sender, RoutedEventArgs e) => AddWidgetToTargetPanel(PresetCatalog.CreatePresetActionPillPanel());
+    private void OnAddLiveMapClick(object sender, RoutedEventArgs e) => AddWidgetToTargetPanel(PresetCatalog.CreateLiveMapWidget());
     private void OnAddPresetNowPlayingCardClick(object sender, RoutedEventArgs e) => AddWidgetToTargetPanel(PresetCatalog.CreatePresetNowPlayingCardPanel());
     private void OnAddPresetNowPlayingStripClick(object sender, RoutedEventArgs e) => AddWidgetToTargetPanel(PresetCatalog.CreatePresetNowPlayingStripPanel());
+
+    private void OnMapTintPresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (suppressEvents || selectedNode == null || sender is not ComboBox cb) return;
+        if (cb.SelectedItem is not PresetCatalog.MapTintPresetOption opt) return;
+
+        string formatted = PresetCatalog.FormatColorMatrix(opt.Matrix);
+        suppressEvents = true;
+        try
+        {
+            if (ReferenceEquals(cb, MapPhoneNightPresetCombo)) MapPhoneNightMatrixBox.Text = formatted;
+            else if (ReferenceEquals(cb, MapPhoneDayPresetCombo)) MapPhoneDayMatrixBox.Text = formatted;
+            else if (ReferenceEquals(cb, MapCarNightPresetCombo)) MapCarNightMatrixBox.Text = formatted;
+            else if (ReferenceEquals(cb, MapCarDayPresetCombo)) MapCarDayMatrixBox.Text = formatted;
+        }
+        finally { suppressEvents = false; }
+        CommitInspectorToSelectedNode();
+    }
+
+    private void OnImportMapFallbackClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null || selectedNode.IsPanel) return;
+        var dlg = new OpenFileDialog { Filter = "Fallback Images (*.png;*.jpg;*.jpeg;*.webp;*.svg)|*.png;*.jpg;*.jpeg;*.webp;*.svg" };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            string rel = dlg.FileName.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
+                ? MediaConverterService.ImportSvg(dlg.FileName, workspace.WorkspaceDir)
+                : MediaConverterService.ImportElementImage(dlg.FileName, workspace.WorkspaceDir);
+            RefreshIconsDropdown();
+            MapFallbackBox.Text = rel;
+            CommitInspectorToSelectedNode();
+            StatusFooterText.Text = $"Imported Live Map fallback image: {rel}";
+        }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Fallback Image Import Error"); }
+    }
+
+    private void OnClearMapFallbackClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        MapFallbackBox.Text = "";
+        CommitInspectorToSelectedNode();
+    }
+
+    private void OnImportMapMaskClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        var dlg = new OpenFileDialog { Filter = "PNG Alpha Mask (*.png)|*.png|All Images (*.png;*.webp)|*.png;*.webp" };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            string rel = MediaConverterService.ImportElementImage(dlg.FileName, workspace.WorkspaceDir);
+            MapMaskBox.Text = rel;
+            CommitInspectorToSelectedNode();
+            StatusFooterText.Text = $"Imported Map Mask PNG: {rel}";
+        }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Map Mask Import Error"); }
+    }
+
+    private void OnClearMapMaskClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        MapMaskBox.Text = "";
+        CommitInspectorToSelectedNode();
+    }
+
+    private void OnImportMapMaskCarClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        var dlg = new OpenFileDialog { Filter = "PNG Alpha Mask (*.png)|*.png|All Images (*.png;*.webp)|*.png;*.webp" };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            string rel = MediaConverterService.ImportElementImage(dlg.FileName, workspace.WorkspaceDir);
+            MapMaskCarBox.Text = rel;
+            CommitInspectorToSelectedNode();
+            StatusFooterText.Text = $"Imported Car Map Mask PNG: {rel}";
+        }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Car Map Mask Import Error"); }
+    }
+
+    private void OnClearMapMaskCarClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        MapMaskCarBox.Text = "";
+        CommitInspectorToSelectedNode();
+    }
+
+    private void OnClearNodeDayClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        selectedNode.Day = null;
+        suppressEvents = true;
+        try
+        {
+            DayBgColorBox.Text = "";
+            DayTextColorBox.Text = "";
+            DayBorderColorBox.Text = "";
+            DayAccentColorBox.Text = "";
+            DayImageBox.Text = "";
+        }
+        finally { suppressEvents = false; }
+        StudioCanvas.RebuildScene();
+        SaveAndRecordHistory();
+        StatusFooterText.Text = $"Cleared Day Mode overrides on '{selectedNode.Id}'";
+    }
+
+    private void OnImportNodeDayImageClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedNode == null) return;
+        var dlg = new OpenFileDialog { Filter = "Day Mode Images (*.png;*.jpg;*.jpeg;*.webp;*.svg)|*.png;*.jpg;*.jpeg;*.webp;*.svg" };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            string rel = dlg.FileName.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)
+                ? MediaConverterService.ImportSvg(dlg.FileName, workspace.WorkspaceDir)
+                : MediaConverterService.ImportElementImage(dlg.FileName, workspace.WorkspaceDir);
+            RefreshIconsDropdown();
+            DayImageBox.Text = rel;
+            CommitInspectorToSelectedNode();
+            StatusFooterText.Text = $"Imported Day Mode image: {rel}";
+        }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Day Image Import Error"); }
+    }
+
+    private void OnClearBgDayClick(object sender, RoutedEventArgs e)
+    {
+        if (!HasActiveTheme) return;
+        currentPack.Background.Day = null;
+        suppressEvents = true;
+        try
+        {
+            BgDayPrimaryBox.Text = "";
+            BgDaySecondaryBox.Text = "";
+            BgDayAccentBox.Text = "";
+            BgDayDimBox.Text = "";
+            BgDayBitmapBox.Text = "";
+        }
+        finally { suppressEvents = false; }
+        StudioCanvas.RebuildScene();
+        SaveAndRecordHistory();
+        StatusFooterText.Text = "Cleared Day Mode backdrop overrides.";
+    }
+
+    private void OnImportDayWallpaperClick(object sender, RoutedEventArgs e)
+    {
+        if (!HasActiveTheme) return;
+        var dlg = new OpenFileDialog { Filter = "Day Wallpaper Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp" };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            string rel = MediaConverterService.ImportStaticBitmap(dlg.FileName, workspace.WorkspaceDir, 1920, 720);
+            BgDayBitmapBox.Text = rel;
+            OnThemeMetaApplied(sender, e);
+            StatusFooterText.Text = $"Imported Day Mode wallpaper: {rel}";
+        }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Day Wallpaper Import Error"); }
+    }
 
     private void OnAddPageClick(object sender, RoutedEventArgs e)
     {
@@ -5147,17 +5579,595 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("hv.utility_mode visibility rules must evaluate true when UtilityMode is ON.");
             sim.UtilityMode = false;
 
+            // 9b) Gas / ICE & Performance (N-Series) sensors, visibility presets, live unit rendering, & visibility rules
+            var iceKeys = new[]
+            {
+                "engine.rpm", "engine.oil_temp", "engine.coolant_temp", "engine.boost_psi",
+                "engine.power_hp", "engine.torque_lbft", "engine.g_long", "engine.g_lat",
+                "engine.drive_mode", "engine.running", "engine.mil", "engine.oil_status",
+                "fuel.level", "fuel.disp_level", "fuel.range", "fuel.avg_economy",
+                "fuel.low_warn", "gear.position"
+            };
+            foreach (string ik in iceKeys)
+            {
+                if (!PresetCatalog.TelemetrySensors.Any(s => !s.IsHeader && s.Key == ik))
+                    throw new InvalidOperationException($"PresetCatalog.TelemetrySensors missing ICE sensor '{ik}'.");
+                if (!aiPrompt.Contains($"`{ik}`", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"AiThemeContextBuilder missing ICE sensor '{ik}'.");
+            }
+            foreach (string expr in new[] { "engine.running", "engine.drive_mode == 'N'", "fuel.low_warn", "engine.mil" })
+            {
+                if (!PresetCatalog.VisibilityPresets.Any(p => p.Expression == expr))
+                    throw new InvalidOperationException($"PresetCatalog.VisibilityPresets missing ICE preset '{expr}'.");
+            }
+
+            static void CollectIceTexts(DependencyObject parent, List<string> acc)
+            {
+                int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+                for (int i = 0; i < n; i++)
+                {
+                    var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                    if (child is TextBlock tb && !string.IsNullOrEmpty(tb.Text)) acc.Add(tb.Text);
+                    CollectIceTexts(child, acc);
+                }
+            }
+
+            bool origIcePark = sim.InPark;
+            bool origIceRun = sim.EngineRunning;
+            string origIceMode = sim.EngineDriveMode;
+            bool origIceFuelWarn = sim.FuelLowWarn;
+            bool origIceMil = sim.EngineMil;
+            try
+            {
+                sim.InPark = false;
+                sim.EngineRunning = true;
+                sim.EngineDriveMode = "N";
+                sim.FuelLowWarn = false;
+                sim.EngineMil = false;
+
+                var iceUsPack = PresetCatalog.CreateNewPack("ice-us", "ICE US", "T", "blank_grid", true, null, "mph", "F");
+                var iceUsKids = iceUsPack.Root.Children![1].Children!;
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_rpm", Kind = "text", TelemetryKey = "engine.rpm" });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_oil", Kind = "progress_bar", TelemetryKey = "engine.oil_temp", MinValue = 0, MaxValue = 150, ShowText = true });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_coolant", Kind = "text", TelemetryKey = "engine.coolant_temp" });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_boost", Kind = "text", TelemetryKey = "engine.boost_psi" });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_boost_bar", Kind = "text", TelemetryKey = "engine.boost_psi", Unit = "bar" });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_boost_kpa", Kind = "text", TelemetryKey = "engine.boost_psi", Unit = "kPa" });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_mode", Kind = "text", TelemetryKey = "engine.drive_mode" });
+                iceUsKids.Add(new LayoutNodeModel { Id = "ice_range", Kind = "text", TelemetryKey = "fuel.range" });
+                StudioCanvas.Bind(iceUsPack, workspace, sim, iceUsPack.Root);
+                var iceUsTexts = new List<string>();
+                CollectIceTexts(StudioCanvas, iceUsTexts);
+                if (!iceUsTexts.Contains("2450 rpm")
+                    || !iceUsTexts.Contains("185\u00B0F")
+                    || !iceUsTexts.Contains("194\u00B0F")
+                    || !iceUsTexts.Contains("11.4 psi")
+                    || !iceUsTexts.Contains("0.79 bar")
+                    || !iceUsTexts.Contains("78.6 kPa")
+                    || !iceUsTexts.Contains("N")
+                    || !iceUsTexts.Contains("240 mi"))
+                {
+                    throw new InvalidOperationException("ICE US render check failed: " + string.Join(" | ", iceUsTexts));
+                }
+
+                sim.InPark = true;
+                var iceMetricPack = PresetCatalog.CreateNewPack("ice-metric", "ICE Metric", "T", "blank_grid", true, null, "kmh", "C");
+                var iceMetricKids = iceMetricPack.Root.Children![1].Children!;
+                iceMetricKids.Add(new LayoutNodeModel { Id = "ice_rpm_m", Kind = "text", TelemetryKey = "engine.rpm" });
+                iceMetricKids.Add(new LayoutNodeModel { Id = "ice_oil_m", Kind = "progress_bar", TelemetryKey = "engine.oil_temp", MinValue = 0, MaxValue = 150, ShowText = true });
+                iceMetricKids.Add(new LayoutNodeModel { Id = "ice_coolant_m", Kind = "text", TelemetryKey = "engine.coolant_temp" });
+                iceMetricKids.Add(new LayoutNodeModel { Id = "ice_boost_m", Kind = "text", TelemetryKey = "engine.boost_psi" });
+                iceMetricKids.Add(new LayoutNodeModel { Id = "ice_range_m", Kind = "text", TelemetryKey = "fuel.range" });
+                StudioCanvas.Bind(iceMetricPack, workspace, sim, iceMetricPack.Root);
+                var iceMetricTexts = new List<string>();
+                CollectIceTexts(StudioCanvas, iceMetricTexts);
+                if (!iceMetricTexts.Contains("850 rpm")
+                    || !iceMetricTexts.Contains("85\u00B0C")
+                    || !iceMetricTexts.Contains("90\u00B0C")
+                    || !iceMetricTexts.Contains("0.0 psi")
+                    || !iceMetricTexts.Contains("386 km"))
+                {
+                    throw new InvalidOperationException("ICE Metric render check failed: " + string.Join(" | ", iceMetricTexts));
+                }
+
+                var nModeNode = new LayoutNodeModel { Id = "ice_vis_n", Kind = "tile", VisibleWhen = "engine.drive_mode == 'N'" };
+                var c1ModeNode = new LayoutNodeModel { Id = "ice_vis_c1", Kind = "tile", VisibleWhen = "engine.drive_mode == 4" };
+                var c2ModeNode = new LayoutNodeModel { Id = "ice_vis_c2", Kind = "tile", VisibleWhen = "engine.drive_mode == 13" };
+                var runNode = new LayoutNodeModel { Id = "ice_vis_run", Kind = "tile", VisibleWhen = "engine.running" };
+                var fuelWarnNode = new LayoutNodeModel { Id = "ice_vis_fuel", Kind = "tile", VisibleWhen = "fuel.low_warn" };
+                var milNode = new LayoutNodeModel { Id = "ice_vis_mil", Kind = "tile", VisibleWhen = "engine.mil" };
+                var rpmNode = new LayoutNodeModel { Id = "ice_vis_rpm", Kind = "tile", VisibleWhen = "engine.rpm >= 2000" };
+                if (!StudioCanvas.EvaluateNodeVisibility(nModeNode)
+                    || StudioCanvas.EvaluateNodeVisibility(c1ModeNode)
+                    || StudioCanvas.EvaluateNodeVisibility(c2ModeNode)
+                    || !StudioCanvas.EvaluateNodeVisibility(runNode)
+                    || StudioCanvas.EvaluateNodeVisibility(fuelWarnNode)
+                    || StudioCanvas.EvaluateNodeVisibility(milNode)
+                    || StudioCanvas.EvaluateNodeVisibility(rpmNode))
+                {
+                    throw new InvalidOperationException("ICE visibility rules failed in parked N-mode state.");
+                }
+                sim.EngineDriveMode = "CUSTOM 1";
+                if (!StudioCanvas.EvaluateNodeVisibility(c1ModeNode) || StudioCanvas.EvaluateNodeVisibility(c2ModeNode))
+                    throw new InvalidOperationException("engine.drive_mode CUSTOM 1 must map to numeric code 4.");
+                sim.EngineDriveMode = "CUSTOM 2";
+                if (!StudioCanvas.EvaluateNodeVisibility(c2ModeNode) || StudioCanvas.EvaluateNodeVisibility(c1ModeNode))
+                    throw new InvalidOperationException("engine.drive_mode CUSTOM 2 must map to numeric code 13.");
+                sim.EngineDriveMode = "SPORT";
+                sim.EngineRunning = false;
+                sim.FuelLowWarn = true;
+                sim.EngineMil = true;
+                if (StudioCanvas.EvaluateNodeVisibility(nModeNode)
+                    || StudioCanvas.EvaluateNodeVisibility(runNode)
+                    || !StudioCanvas.EvaluateNodeVisibility(fuelWarnNode)
+                    || !StudioCanvas.EvaluateNodeVisibility(milNode))
+                {
+                    throw new InvalidOperationException("ICE visibility rules failed after state transition.");
+                }
+                sim.EngineRunning = true;
+                sim.InPark = false;
+                if (!StudioCanvas.EvaluateNodeVisibility(rpmNode))
+                    throw new InvalidOperationException("engine.rpm >= 2000 visibility rule failed while driving.");
+            }
+            finally
+            {
+                sim.InPark = origIcePark;
+                sim.EngineRunning = origIceRun;
+                sim.EngineDriveMode = origIceMode;
+                sim.FuelLowWarn = origIceFuelWarn;
+                sim.EngineMil = origIceMil;
+                BindWholePack(currentPack.Root);
+            }
+
+            // 9c) Live Map (live_map), In-Theme Day/Night ("day" & background.day), Asset Bundling, & map.*/car.day_mode evaluation
+            if (!PresetCatalog.WidgetKinds.Contains("live_map"))
+                throw new InvalidOperationException("PresetCatalog.WidgetKinds missing 'live_map'.");
+            if (PresetCatalog.MapTintPresets.Count < 7)
+                throw new InvalidOperationException("PresetCatalog.MapTintPresets must contain at least 7 friendly presets.");
+            foreach (string mk in new[] { "map.active", "map.source", "car.day_mode" })
+            {
+                if (!PresetCatalog.TelemetrySensors.Any(s => !s.IsHeader && s.Key == mk))
+                    throw new InvalidOperationException($"PresetCatalog.TelemetrySensors missing '{mk}'.");
+                if (!aiPrompt.Contains($"`{mk}`", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"AiThemeContextBuilder missing '{mk}'.");
+            }
+            foreach (string mExpr in new[] { "map.active", "!map.active", "map.source == 'phone'", "map.source == 'car'", "car.day_mode", "!car.day_mode" })
+            {
+                if (!PresetCatalog.VisibilityPresets.Any(p => p.Expression == mExpr))
+                    throw new InvalidOperationException($"PresetCatalog.VisibilityPresets missing '{mExpr}'.");
+            }
+            if (!aiPrompt.Contains("live_map", StringComparison.Ordinal)
+                || !aiPrompt.Contains("mapSource", StringComparison.Ordinal)
+                || !aiPrompt.Contains("phoneColorMatrix", StringComparison.Ordinal)
+                || !aiPrompt.Contains("phoneDayColorMatrix", StringComparison.Ordinal)
+                || !aiPrompt.Contains("carColorMatrix", StringComparison.Ordinal)
+                || !aiPrompt.Contains("carDayColorMatrix", StringComparison.Ordinal)
+                || !aiPrompt.Contains("mapMask", StringComparison.Ordinal)
+                || !aiPrompt.Contains("mapMaskCar", StringComparison.Ordinal)
+                || !aiPrompt.Contains("background.day", StringComparison.Ordinal)
+                || !aiPrompt.Contains("\"day\":", StringComparison.Ordinal)
+                || !aiPrompt.Contains("map.active", StringComparison.Ordinal)
+                || !aiPrompt.Contains("car.day_mode", StringComparison.Ordinal)
+                || !aiPrompt.Contains("engine.rpm", StringComparison.Ordinal)
+                || !aiPrompt.Contains("engine.boost_psi", StringComparison.Ordinal)
+                || !aiPrompt.Contains("engine.drive_mode", StringComparison.Ordinal)
+                || !aiPrompt.Contains("2048", StringComparison.Ordinal))
+                throw new InvalidOperationException("AiThemeContextBuilder missing required v0.6.7 live_map / day / ICE / visibleWhen documentation markers.");
+
+            var cyanMat = PresetCatalog.MapTintPresets.First(p => p.Id == "midnight_cyan").Matrix!;
+            var dayMat = PresetCatalog.MapTintPresets.First(p => p.Id == "soft_day_light").Matrix!;
+            var emeraldMat = PresetCatalog.MapTintPresets.First(p => p.Id == "emerald_ev").Matrix!;
+            var amberMat = PresetCatalog.MapTintPresets.First(p => p.Id == "amber_tactical").Matrix!;
+
+            var mapDayPack = PresetCatalog.CreateNewPack("livemap-day-test", "Live Map Day Test", "Tester", "blank_grid", true);
+            mapDayPack.Background.Type = "bitmap";
+            mapDayPack.Background.BitmapAsset = "media/night_bg.jpg";
+            mapDayPack.Background.Day = new BackgroundDayOverrideModel
+            {
+                PrimaryColor = "#FFF1F5F9",
+                SecondaryColor = "#FFE2E8F0",
+                AccentColor = "#FF0284C7",
+                SecondaryAccentColor = "#FF0D9488",
+                DimColor = "#22000000",
+                BitmapAsset = "media/day_bg.jpg",
+                FramesDir = "anim/stale_day_frames"
+            };
+            var mapWidget = PresetCatalog.CreateLiveMapWidget("phone");
+            mapWidget.Id = "test_live_map";
+            mapWidget.BitmapAsset = "img/map_fallback.png";
+            mapWidget.Style!.PhoneColorMatrix = cyanMat;
+            mapWidget.Style.PhoneDayColorMatrix = dayMat;
+            mapWidget.Style.CarColorMatrix = emeraldMat;
+            mapWidget.Style.CarDayColorMatrix = amberMat;
+            mapWidget.Style.MapMask = "img/map_mask.png";
+            mapWidget.Style.MapMaskCar = "img/map_mask_car.png";
+            mapWidget.Day = new NodeDayOverrideModel
+            {
+                BitmapAsset = "img/map_fallback_day.png",
+                Icon = "icons/navi_day.svg",
+                Style = new WidgetStyleModel
+                {
+                    BgColor = "#E8F8FAFC",
+                    TextColor = "#FF0F172A",
+                    BorderColor = "#550284C7",
+                    AccentColor = "#FF0284C7",
+                    BgBitmapAsset = "img/panel_day_bg.png",
+                    BgAnimAsset = "anim/day_pulse",
+                    MapMask = "img/map_mask_day.png",
+                    MapMaskCar = "img/map_mask_car_day.png"
+                }
+            };
+            var mapAutoWidget = PresetCatalog.CreateLiveMapWidget("auto");
+            mapAutoWidget.Id = "test_live_map_auto";
+            mapAutoWidget.Day = new NodeDayOverrideModel { Style = new WidgetStyleModel() }; // empty day must be omitted!
+
+            var mapGridKids = mapDayPack.Root.Children![1].Children!;
+            mapGridKids.Add(mapWidget);
+            mapGridKids.Add(mapAutoWidget);
+
+            // JSON round-trip check
+            string mapDayJson = mapDayPack.ToJsonString();
+            var mapDayRt = ThemePackModel.FromJson(mapDayJson);
+            var rtMap = FindNodeById(mapDayRt.Root, "test_live_map")!;
+            var rtMapAuto = FindNodeById(mapDayRt.Root, "test_live_map_auto")!;
+            if (rtMap.Kind != "live_map"
+                || rtMap.MapSource != "phone"
+                || rtMapAuto.MapSource != null
+                || rtMapAuto.Day != null
+                || rtMap.BitmapAsset != "img/map_fallback.png"
+                || rtMap.Style?.MapMask != "img/map_mask.png"
+                || rtMap.Style?.MapMaskCar != "img/map_mask_car.png"
+                || rtMap.Style?.PhoneColorMatrix is not { Length: 20 }
+                || rtMap.Style?.PhoneDayColorMatrix is not { Length: 20 }
+                || rtMap.Style?.CarColorMatrix is not { Length: 20 }
+                || rtMap.Style?.CarDayColorMatrix is not { Length: 20 }
+                || rtMap.Day?.BitmapAsset != "img/map_fallback_day.png"
+                || rtMap.Day?.Icon != "icons/navi_day.svg"
+                || rtMap.Day?.Style?.BgColor != "#E8F8FAFC"
+                || rtMap.Day?.Style?.BgBitmapAsset != "img/panel_day_bg.png"
+                || rtMap.Day?.Style?.MapMask != "img/map_mask_day.png"
+                || rtMap.Day?.Style?.MapMaskCar != "img/map_mask_car_day.png"
+                || mapDayRt.Background.Day?.BitmapAsset != "media/day_bg.jpg"
+                || mapDayRt.Background.Day?.PrimaryColor != "#FFF1F5F9")
+            {
+                throw new InvalidOperationException("live_map / day / background.day JSON round-trip failed.");
+            }
+
+            // ThemePackageService.PruneInactiveFieldsForRelease & CollectReferencedAssets check
+            var prunedClone = mapDayPack.DeepClone();
+            ThemePackageService.PruneInactiveFieldsForRelease(prunedClone);
+            if (prunedClone.Background.Day?.BitmapAsset != "media/day_bg.jpg"
+                || prunedClone.Background.Day?.FramesDir != null)
+            {
+                throw new InvalidOperationException("PruneInactiveFieldsForRelease failed to keep active background.day.bitmapAsset and prune stale framesDir.");
+            }
+            var prunedMap = FindNodeById(prunedClone.Root, "test_live_map")!;
+            if (prunedMap.BitmapAsset != "img/map_fallback.png"
+                || prunedMap.Day?.BitmapAsset != "img/map_fallback_day.png"
+                || prunedMap.Style?.MapMask != "img/map_mask.png"
+                || prunedMap.Style?.MapMaskCar != "img/map_mask_car.png"
+                || prunedMap.Day?.Style?.BgBitmapAsset != "img/panel_day_bg.png")
+            {
+                throw new InvalidOperationException("PruneInactiveFieldsForRelease stripped live_map fallback/mask or day assets!");
+            }
+
+            var (mapRefFiles, mapRefDirs) = ThemePackageService.CollectReferencedAssets(mapDayPack);
+            foreach (string reqAsset in new[]
+            {
+                "media/night_bg.jpg",
+                "media/day_bg.jpg",
+                "img/map_fallback.png",
+                "img/map_mask.png",
+                "img/map_mask_car.png",
+                "img/map_fallback_day.png",
+                "icons/navi_day.svg",
+                "img/panel_day_bg.png",
+                "img/map_mask_day.png",
+                "img/map_mask_car_day.png"
+            })
+            {
+                if (!mapRefFiles.Contains(reqAsset))
+                    throw new InvalidOperationException($"CollectReferencedAssets missed required live_map/day asset '{reqAsset}'.");
+            }
+            if (!mapRefDirs.Contains("anim/day_pulse/"))
+                throw new InvalidOperationException("CollectReferencedAssets missed day.style.bgAnimAsset 'anim/day_pulse/'.");
+            if (mapRefDirs.Contains("anim/stale_day_frames/"))
+                throw new InvalidOperationException("CollectReferencedAssets should not keep inactive background.day.framesDir when background.type=='bitmap'.");
+
+            // End-to-end ZIP bundle check with real PNG/JPG/SVG assets on disk for live_map + day + background.day
+            string mapBundleDir = Path.Combine(storeTestRoot, "livemap_day_bundle");
+            Directory.CreateDirectory(Path.Combine(mapBundleDir, "media"));
+            Directory.CreateDirectory(Path.Combine(mapBundleDir, "img"));
+            Directory.CreateDirectory(Path.Combine(mapBundleDir, "icons"));
+            Directory.CreateDirectory(Path.Combine(mapBundleDir, "anim", "day_pulse"));
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "media", "night_bg.jpg"), validJpegBytes);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "media", "day_bg.jpg"), validJpegBytes);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "map_fallback.png"), thumbPng);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "map_mask.png"), thumbPng);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "map_mask_car.png"), thumbPng);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "map_fallback_day.png"), thumbPng);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "panel_day_bg.png"), thumbPng);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "map_mask_day.png"), thumbPng);
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "img", "map_mask_car_day.png"), thumbPng);
+            File.WriteAllText(Path.Combine(mapBundleDir, "icons", "navi_day.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"6\"/></svg>");
+            File.WriteAllText(Path.Combine(mapBundleDir, "anim", "day_pulse", "frames.json"), "{\"fps\":12,\"frames\":[\"f1.jpg\"]}");
+            File.WriteAllBytes(Path.Combine(mapBundleDir, "anim", "day_pulse", "f1.jpg"), validJpegBytes);
+            File.WriteAllText(Path.Combine(mapBundleDir, "layout.json"), mapDayPack.ToJsonString());
+            string mapZipOut = Path.Combine(storeTestRoot, "livemap_day_bundle.zip");
+            var mapBuiltZip = ThemePackageService.BuildSingleThemeZip(mapDayPack, mapBundleDir, thumbPng, mapZipOut);
+            var mapZipPaths = new HashSet<string>(mapBuiltZip.Manifest.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+            foreach (string zEntry in new[] { "media/day_bg.jpg", "img/map_fallback.png", "img/map_mask.png", "img/map_mask_car.png", "img/map_fallback_day.png", "img/panel_day_bg.png", "img/map_mask_day.png", "img/map_mask_car_day.png", "icons/navi_day.svg", "anim/day_pulse/f1.jpg" })
+            {
+                if (!mapZipPaths.Contains(zEntry))
+                    throw new InvalidOperationException($"BuildSingleThemeZip dropped live_map/day asset '{zEntry}'.");
+            }
+
+            // Verify live_map inspector section & Day Override section visibility
+            currentPack.Root.Children.Add(mapWidget);
+            BindWholePack(mapWidget);
+            if (LiveMapFieldsGroup.Visibility != Visibility.Visible
+                || DayOverrideFieldsGroup.Visibility != Visibility.Visible
+                || MapFallbackBox.Text != "img/map_fallback.png"
+                || MapMaskBox.Text != "img/map_mask.png"
+                || MapMaskCarBox.Text != "img/map_mask_car.png"
+                || DayBgColorBox.Text != "#E8F8FAFC")
+            {
+                throw new InvalidOperationException("LiveMap / DayOverride inspector visibility or binding failed.");
+            }
+            currentPack.Root.Children.Remove(mapWidget);
+
+            // VisibilityRuleEvaluator > 512 char rule (up to 2048) & DAY/NIGHT/PHONE/CAR/NONE literals
+            string longRule = string.Join(" || ", Enumerable.Repeat("(map.active && map.source == PHONE && car.day_mode == DAY)", 16));
+            if (longRule.Length <= 512 || longRule.Length > VisibilityRuleEvaluator.MaxExpressionLength)
+                throw new InvalidOperationException($"Test long rule length unexpected: {longRule.Length}");
+            if (!VisibilityRuleEvaluator.TryValidate(longRule, out string? longRuleErr))
+                throw new InvalidOperationException($"VisibilityRuleEvaluator rejected valid {longRule.Length}-char rule: {longRuleErr}");
+            string tooLongRule = new string(' ', 2040) + "map.active == 1";
+            if (VisibilityRuleEvaluator.TryValidate(tooLongRule, out _))
+                throw new InvalidOperationException("VisibilityRuleEvaluator should reject rules > 2048 chars in TryValidate.");
+
+            // Live canvas evaluation of map.active, map.source, car.day_mode + fixed bounds invariance
+            bool origDayMode = sim.DayMode;
+            string origMapSource = sim.MapSource;
+            try
+            {
+                var mapActiveRule = new LayoutNodeModel { Id = "r_map_act", Kind = "tile", VisibleWhen = "map.active" };
+                var mapPhoneRule = new LayoutNodeModel { Id = "r_map_ph", Kind = "tile", VisibleWhen = "map.source == 'phone'" };
+                var mapCarRule = new LayoutNodeModel { Id = "r_map_car", Kind = "tile", VisibleWhen = "map.source == CAR" };
+                var mapNoneRule = new LayoutNodeModel { Id = "r_map_none", Kind = "tile", VisibleWhen = "map.source == NONE" };
+                var dayRule = new LayoutNodeModel { Id = "r_day", Kind = "tile", VisibleWhen = "car.day_mode && car.day_mode == DAY" };
+                var nightRule = new LayoutNodeModel { Id = "r_night", Kind = "tile", VisibleWhen = "!car.day_mode && car.day_mode == NIGHT" };
+                var longRuleNode = new LayoutNodeModel { Id = "r_long", Kind = "tile", VisibleWhen = longRule };
+
+                sim.MapSource = "phone";
+                sim.DayMode = true;
+                StudioCanvas.Bind(mapDayPack, workspace, sim, mapWidget);
+                StudioCanvas.TryGetNodeRefRect(mapWidget, out Rect rectPhoneDay);
+                if (!StudioCanvas.EvaluateNodeVisibility(mapActiveRule)
+                    || !StudioCanvas.EvaluateNodeVisibility(mapPhoneRule)
+                    || StudioCanvas.EvaluateNodeVisibility(mapCarRule)
+                    || StudioCanvas.EvaluateNodeVisibility(mapNoneRule)
+                    || !StudioCanvas.EvaluateNodeVisibility(dayRule)
+                    || StudioCanvas.EvaluateNodeVisibility(nightRule)
+                    || !StudioCanvas.EvaluateNodeVisibility(longRuleNode))
+                {
+                    throw new InvalidOperationException("Canvas map.*/car.day_mode evaluation failed in Phone + Day state.");
+                }
+
+                sim.MapSource = "car";
+                sim.DayMode = false;
+                StudioCanvas.Bind(mapDayPack, workspace, sim, mapWidget);
+                StudioCanvas.TryGetNodeRefRect(mapWidget, out Rect rectCarNight);
+                if (!StudioCanvas.EvaluateNodeVisibility(mapActiveRule)
+                    || StudioCanvas.EvaluateNodeVisibility(mapPhoneRule)
+                    || !StudioCanvas.EvaluateNodeVisibility(mapCarRule)
+                    || StudioCanvas.EvaluateNodeVisibility(dayRule)
+                    || !StudioCanvas.EvaluateNodeVisibility(nightRule)
+                    || StudioCanvas.EvaluateNodeVisibility(longRuleNode))
+                {
+                    throw new InvalidOperationException("Canvas map.*/car.day_mode evaluation failed in Car + Night state.");
+                }
+
+                sim.MapSource = "none";
+                StudioCanvas.Bind(mapDayPack, workspace, sim, mapWidget);
+                StudioCanvas.TryGetNodeRefRect(mapWidget, out Rect rectOff);
+                if (StudioCanvas.EvaluateNodeVisibility(mapActiveRule)
+                    || !StudioCanvas.EvaluateNodeVisibility(mapNoneRule))
+                {
+                    throw new InvalidOperationException("Canvas map.* evaluation failed in Map Off state.");
+                }
+                if (Math.Abs(rectPhoneDay.Width - rectCarNight.Width) > 0.5
+                    || Math.Abs(rectPhoneDay.Height - rectCarNight.Height) > 0.5
+                    || Math.Abs(rectPhoneDay.Width - rectOff.Width) > 0.5
+                    || Math.Abs(rectPhoneDay.Height - rectOff.Height) > 0.5)
+                {
+                    throw new InvalidOperationException("live_map bounds changed when toggling MapSource / DayMode!");
+                }
+            }
+            finally
+            {
+                sim.DayMode = origDayMode;
+                sim.MapSource = origMapSource;
+                BindWholePack(currentPack.Root);
+            }
+
+            // 9d) v0.6.8: Custom Clock Format + Uppercase, Speed-Linked Animation Rate, sxm_info + audio.muted, & AI Context
+            if (PresetCatalog.StudioVersion != "0.6.8")
+                throw new InvalidOperationException($"Expected StudioVersion '0.6.8', got '{PresetCatalog.StudioVersion}'.");
+            if (!PresetCatalog.ActionPresets.Any(p => !p.IsHeader && p.ActionType == "sxm_info"))
+                throw new InvalidOperationException("PresetCatalog.ActionPresets missing 'sxm_info' preset.");
+            int audioMutedCount = PresetCatalog.TelemetrySensors.Count(s => !s.IsHeader && s.Key == "audio.muted");
+            if (audioMutedCount != 1)
+                throw new InvalidOperationException($"Expected exactly 1 'audio.muted' sensor entry, found {audioMutedCount}.");
+
+            if (!aiPrompt.Contains("clockFormat", StringComparison.Ordinal)
+                || !aiPrompt.Contains("clockUppercase", StringComparison.Ordinal)
+                || !aiPrompt.Contains("animSpeedKey", StringComparison.Ordinal)
+                || !aiPrompt.Contains("animMinFps", StringComparison.Ordinal)
+                || !aiPrompt.Contains("animMaxFps", StringComparison.Ordinal)
+                || !aiPrompt.Contains("animSpeedRange", StringComparison.Ordinal)
+                || !aiPrompt.Contains("sxm_info", StringComparison.Ordinal)
+                || !aiPrompt.Contains("audio.muted", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("AiThemeContextBuilder missing required v0.6.8 clockFormat / animSpeedKey / sxm_info / audio.muted documentation.");
+            }
+
+            // Java SimpleDateFormat preview helper checks (valid + invalid patterns)
+            var refDt = new DateTime(2026, 7, 4, 15, 8, 9);
+            if (!ClockFormatHelper.TryFormatJavaSimpleDate(refDt, "MMM, dd, yyyy, hh:mm a", false, out string fmt1)
+                || fmt1 != "Jul, 04, 2026, 03:08 PM")
+                throw new InvalidOperationException($"ClockFormatHelper formatted MMM/dd/yyyy/hh:mm a as '{fmt1}'.");
+            if (!ClockFormatHelper.TryFormatJavaSimpleDate(refDt, "MMM, dd, yyyy, hh:mm a", true, out string fmt1Up)
+                || fmt1Up != "JUL, 04, 2026, 03:08 PM")
+                throw new InvalidOperationException($"ClockFormatHelper uppercase failed: '{fmt1Up}'.");
+            if (!ClockFormatHelper.TryFormatJavaSimpleDate(refDt, "EEEE, MMMM d 'at' HH:mm:ss", false, out string fmt2)
+                || fmt2 != "Saturday, July 4 at 15:08:09")
+                throw new InvalidOperationException($"ClockFormatHelper literal/24h failed: '{fmt2}'.");
+            if (!ClockFormatHelper.TryFormatJavaSimpleDate(refDt, "EEE yy/M/d H:m", false, out string fmt3)
+                || fmt3 != "Sat 26/7/4 15:8")
+                throw new InvalidOperationException($"ClockFormatHelper short tokens failed: '{fmt3}'.");
+            if (ClockFormatHelper.TryFormatJavaSimpleDate(refDt, "invalid pattern qqq", false, out string fmtBad1)
+                || fmtBad1 != "3:08 PM")
+                throw new InvalidOperationException($"ClockFormatHelper failed to fall back on invalid tokens: '{fmtBad1}'.");
+            if (ClockFormatHelper.TryFormatJavaSimpleDate(refDt, "MMM 'unterminated", true, out string fmtBad2)
+                || fmtBad2 != "3:08 PM")
+                throw new InvalidOperationException($"ClockFormatHelper failed to fall back on unterminated literal: '{fmtBad2}'.");
+
+            // Speed-linked FPS interpolation & 0-FPS pause checks
+            double fpsZero = ClockFormatHelper.ComputeSpeedLinkedFps("speed_mph", 0, 0, 24, new[] { 0.0, 88.0 }, 16);
+            double fpsMid = ClockFormatHelper.ComputeSpeedLinkedFps("speed_mph", 44, 0, 24, new[] { 0.0, 88.0 }, 16);
+            double fpsMax = ClockFormatHelper.ComputeSpeedLinkedFps("speed_mph", 120, 0, 35, new[] { 0.0, 88.0 }, 16);
+            if (Math.Abs(fpsZero - 0.0) > 0.001 || Math.Abs(fpsMid - 12.0) > 0.001 || Math.Abs(fpsMax - 30.0) > 0.001)
+                throw new InvalidOperationException($"ComputeSpeedLinkedFps math failed: zero={fpsZero}, mid={fpsMid}, max={fpsMax}.");
+
+            // JSON round-trip: canonical clockFormat/clockUppercase + legacy format/uppercase read aliases + speed-linked background & style
+            const string v068AliasJson = """
+            {
+              "formatVersion": 2,
+              "id": "clock-anim-alias-test",
+              "name": "Clock & Anim Alias Test",
+              "background": {
+                "type": "animated_frames",
+                "framesDir": "anim/road",
+                "fps": 16,
+                "animSpeedKey": "speed_mph",
+                "animMinFps": 0,
+                "animMaxFps": 24,
+                "animSpeedRange": [0, 88]
+              },
+              "root": {
+                "id": "r",
+                "type": "panel",
+                "layout": "flex_col",
+                "children": [
+                  { "id": "clk_alias", "kind": "clock", "format": "MMM, dd, yyyy, hh:mm a", "uppercase": true },
+                  { "id": "clk_default", "kind": "clock" },
+                  {
+                    "id": "card_speed",
+                    "kind": "tile",
+                    "title": "RPM Card",
+                    "style": {
+                      "bgAnimAsset": "anim/tach",
+                      "bgAnimFps": 15,
+                      "animSpeedKey": "engine.rpm",
+                      "animMinFps": 2,
+                      "animMaxFps": 30,
+                      "animSpeedRange": [800, 6500]
+                    }
+                  },
+                  { "id": "card_plain", "kind": "tile", "title": "Plain" }
+                ]
+              }
+            }
+            """;
+            var v068Pack = ThemePackModel.FromJson(v068AliasJson);
+            var clkAlias = FindNodeById(v068Pack.Root, "clk_alias")!;
+            var clkDefault = FindNodeById(v068Pack.Root, "clk_default")!;
+            var cardSpeed = FindNodeById(v068Pack.Root, "card_speed")!;
+            var cardPlain = FindNodeById(v068Pack.Root, "card_plain")!;
+            if (clkAlias.ClockFormat != "MMM, dd, yyyy, hh:mm a" || !clkAlias.ClockUppercase
+                || clkDefault.ClockFormat != null || clkDefault.ClockUppercase
+                || v068Pack.Background.AnimSpeedKey != "speed_mph"
+                || v068Pack.Background.AnimMinFps != 0 || v068Pack.Background.AnimMaxFps != 24
+                || v068Pack.Background.AnimSpeedRange is not { Length: 2 } || v068Pack.Background.AnimSpeedRange[1] != 88
+                || cardSpeed.Style?.AnimSpeedKey != "engine.rpm"
+                || cardSpeed.Style?.AnimMinFps != 2 || cardSpeed.Style?.AnimMaxFps != 30
+                || cardSpeed.Style?.AnimSpeedRange is not { Length: 2 } || cardSpeed.Style.AnimSpeedRange[0] != 800
+                || cardPlain.Style?.AnimSpeedKey != null || cardPlain.Style?.AnimSpeedRange != null)
+            {
+                throw new InvalidOperationException("v0.6.8 clockFormat/clockUppercase or speed-linked anim deserialization failed.");
+            }
+            string v068Serialized = v068Pack.ToJsonString();
+            if (!v068Serialized.Contains("\"clockFormat\":", StringComparison.Ordinal)
+                || !v068Serialized.Contains("\"clockUppercase\": true", StringComparison.Ordinal)
+                || v068Serialized.Contains("\"format\":", StringComparison.Ordinal)
+                || v068Serialized.Contains("\"uppercase\":", StringComparison.Ordinal)
+                || v068Serialized.Contains("\"clockUppercase\": false", StringComparison.Ordinal)
+                || !v068Serialized.Contains("\"animSpeedKey\": \"speed_mph\"", StringComparison.Ordinal)
+                || !v068Serialized.Contains("\"animSpeedKey\": \"engine.rpm\"", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("v0.6.8 canonical serialization check failed.");
+            }
+            // Ensure plain themes do NOT emit empty animSpeed* / clock* fields
+            var plainCheckPack = PresetCatalog.CreateNewPack("plain-no-bloat", "Plain", "T", "blank_grid", true);
+            string plainCheckJson = plainCheckPack.ToJsonString();
+            if (plainCheckJson.Contains("animSpeedKey", StringComparison.Ordinal)
+                || plainCheckJson.Contains("animMinFps", StringComparison.Ordinal)
+                || plainCheckJson.Contains("animMaxFps", StringComparison.Ordinal)
+                || plainCheckJson.Contains("animSpeedRange", StringComparison.Ordinal)
+                || plainCheckJson.Contains("clockFormat", StringComparison.Ordinal)
+                || plainCheckJson.Contains("clockUppercase", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Unused themes must not serialize empty v0.6.8 clock/animSpeed fields.");
+            }
+
+            // Live WPF canvas preview check: single-line custom clock vs 2-line default clock + inspector visibility
+            var prevPackForClock = currentPack;
+            currentPack = v068Pack;
+            BindWholePack(clkAlias);
+            if (ClockFieldsGroup.Visibility != Visibility.Visible
+                || ClockFormatBox.Text != "MMM, dd, yyyy, hh:mm a"
+                || ClockUppercaseCheck.IsChecked != true
+                || BgAnimSpeedKeyCombo.Text != "speed_mph"
+                || BgAnimRangeMaxBox.Text != "88")
+            {
+                throw new InvalidOperationException("Clock / Background speed-linked inspector binding failed.");
+            }
+            var clockPreviewTexts = new List<string>();
+            static void CollectWpfTexts(DependencyObject parent, List<string> acc)
+            {
+                if (parent is TextBlock tb && !string.IsNullOrEmpty(tb.Text)) acc.Add(tb.Text);
+                int n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent);
+                for (int i = 0; i < n; i++) CollectWpfTexts(System.Windows.Media.VisualTreeHelper.GetChild(parent, i), acc);
+            }
+            var singleLineClockPack = PresetCatalog.CreateNewPack("clk-single-preview", "Single Clock", "T", "blank_grid", true);
+            singleLineClockPack.Root.Children![1].Children!.Add(new LayoutNodeModel
+            {
+                Id = "single_clk",
+                Kind = "clock",
+                ClockFormat = "MMM, dd, yyyy",
+                ClockUppercase = true
+            });
+            StudioCanvas.Bind(singleLineClockPack, workspace, sim, singleLineClockPack.Root);
+            CollectWpfTexts(StudioCanvas, clockPreviewTexts);
+            string expectedToday = DateTime.Now.ToString("MMM, dd, yyyy", CultureInfo.InvariantCulture).ToUpperInvariant();
+            string defaultDateLine = DateTime.Now.ToString("ddd, MMM d", CultureInfo.InvariantCulture).ToUpperInvariant();
+            if (!clockPreviewTexts.Contains(expectedToday) || clockPreviewTexts.Contains(defaultDateLine))
+                throw new InvalidOperationException($"WPF single-line uppercase clock preview check failed (expected '{expectedToday}', must hide '{defaultDateLine}'): {string.Join(" | ", clockPreviewTexts)}");
+            currentPack = prevPackForClock;
+            BindWholePack(currentPack.Root);
+
             // 10) First-run What's New tracker persistence (first run = true, second same version = false, new version = true)
             string settingsTestFile = Path.Combine(storeTestRoot, "settings.json");
-            if (!WhatsNewTracker.ShouldShowForVersion("0.6.4", settingsTestFile))
+            if (!WhatsNewTracker.ShouldShowForVersion("0.6.8", settingsTestFile))
                 throw new InvalidOperationException("WhatsNewTracker must return true on first run.");
-            WhatsNewTracker.MarkSeen("0.6.4", settingsTestFile);
-            if (WhatsNewTracker.ShouldShowForVersion("0.6.4", settingsTestFile))
+            WhatsNewTracker.MarkSeen("0.6.8", settingsTestFile);
+            if (WhatsNewTracker.ShouldShowForVersion("0.6.8", settingsTestFile))
                 throw new InvalidOperationException("WhatsNewTracker must return false on second run for same version.");
-            if (!WhatsNewTracker.ShouldShowForVersion("0.6.5", settingsTestFile))
+            if (!WhatsNewTracker.ShouldShowForVersion("0.6.9", settingsTestFile))
                 throw new InvalidOperationException("WhatsNewTracker must return true when Studio version advances.");
             File.WriteAllText(settingsTestFile, "{ corrupt json");
-            if (!WhatsNewTracker.ShouldShowForVersion("0.6.4", settingsTestFile))
+            if (!WhatsNewTracker.ShouldShowForVersion("0.6.8", settingsTestFile))
                 throw new InvalidOperationException("WhatsNewTracker should fail safely to true on corrupt settings.json.");
             var testWhatsNewDlg = new WhatsNewDialog();
             testWhatsNewDlg.Close();

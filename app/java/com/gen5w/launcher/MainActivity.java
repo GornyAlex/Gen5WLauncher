@@ -1,12 +1,12 @@
 package com.gen5w.launcher;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -20,34 +20,42 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.android.launcher3.view.Launcher;
 import com.gen5w.launcher.action.AppLauncher;
+import com.gen5w.launcher.action.StockMenuCatalog;
 import com.gen5w.launcher.audio.SafeClickSoundPlayer;
 import com.gen5w.launcher.ipc.AppSearchMatcher;
 import com.gen5w.launcher.ipc.DriverProfileNormalizer;
 import com.gen5w.launcher.ipc.NowPlayingNormalizer;
+import com.gen5w.launcher.ipc.CarLight;
 import com.gen5w.launcher.ipc.SwitcherClient;
 import com.gen5w.launcher.ipc.TelemetryModel;
 import com.gen5w.launcher.media.NowPlayingController;
 import com.gen5w.launcher.model.ActionSpec;
+import com.gen5w.launcher.model.BackgroundSpec;
 import com.gen5w.launcher.model.LayoutNode;
 import com.gen5w.launcher.model.ThemePack;
 import com.gen5w.launcher.model.WidgetSpec;
 import com.gen5w.launcher.render.AssetResolver;
 import com.gen5w.launcher.render.BackgroundHostView;
 import com.gen5w.launcher.render.LayoutEngine;
+import com.gen5w.launcher.render.LiveMapView;
 import com.gen5w.launcher.render.ThemePackLoader;
 import com.gen5w.launcher.render.ThemePackManager;
 
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * Standalone Gen5W HOME / Launcher Activity (com.gen5w.launcher/.MainActivity).
+ * Standalone Gen5W HOME / Launcher Activity. It runs as its subclass
+ * com.gen5w.launcher/com.android.launcher3.view.Launcher; see there for why.
  * Declared with android:disableSS="true" so HKMC RightScreenHome suppresses split-screen overlay.
  */
-public final class MainActivity extends Activity implements TelemetryModel.Listener {
+public class MainActivity extends Activity implements TelemetryModel.Listener, CarLight.Listener {
     private static final String PREFS = "gen5w_launcher_prefs";
     private static final String PREF_SHOW_BAR = "show_system_bar";
     private static final String PREF_BAR_PACK_KEY = "show_system_bar_pack_key";
@@ -59,6 +67,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     private final TelemetryModel telemetry = new TelemetryModel();
     private NowPlayingController nowPlaying;
 
+    private CarLight carLight;
     private SharedPreferences prefs;
     private SafeClickSoundPlayer soundPlayer;
     private ThemePack currentPack;
@@ -75,10 +84,9 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     private TextView deadmanText;
     private AppDrawerOverlay appDrawer;
     private SwitcherOverlayDialog switcherDialog;
-    private boolean projectionTile;
-    private final ProjectionSwitch projection = new ProjectionSwitch(this::showProjectionState);
     private StockButtonsOverlay stockButtonsOverlay;
     private CarControlOverlayDialog carControlDialog;
+    private QuietModeController quietMode;
     private ThemedSettingsLabOverlay themedSettingsLab;
 
     private SwitcherClient.Status latestSwitcherStatus = new SwitcherClient.Status();
@@ -87,18 +95,19 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     private int loadedPackChangeSeq = -1;
     private String lastObservedProfileKey = "";
     private boolean resumed = false;
+    private boolean quietTile, projectionTile;
+    private String quietLabel = "—";
+    private final ProjectionSwitch projection = new ProjectionSwitch(this::showProjectionState);
+    private long lastStatus = -1000L, tickDue;
+    private boolean pendingBackgroundLookUpdate = false;
+    private String pendingForgetBgBitmap = "";
 
-    private long tickDue;
-    private long lastStatus = -1000L;
-    private boolean lastReachable = true;
     private final Runnable periodicTicker = new Runnable() {
         @Override
         public void run() {
             if (!resumed) {
                 return;
             }
-            long gap = SystemClock.uptimeMillis() - tickDue;
-            if (tickDue != 0 && gap >= 300) LauncherTrace.mark("main_late_ms_" + gap);
             if (bindings != null) {
                 bindings.updateClock();
                 if (nowPlaying != null && nowPlaying.getState().playing && !nowPlaying.getState().isLiveStream) {
@@ -106,16 +115,37 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                 }
             }
             pollSwitcher("STATUS");
-            tickDue = SystemClock.uptimeMillis() + 1000L;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (tickDue > 0 && now - tickDue >= 300) LauncherTrace.mark("ticker_late_ms_" + (now - tickDue));
+            tickDue = now + 1000L;
             mainHandler.postDelayed(this, 1000L);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        LauncherTrace.init(this);
-        LauncherTrace.mark("home_create");
+        ComponentName cn = getComponentName();
+        if (cn != null && !"com.android.launcher3.view.Launcher".equals(cn.getClassName())) {
+            super.onCreate(savedInstanceState);
+            Intent forward = new Intent(this, Launcher.class);
+            Intent src = getIntent();
+            if (src != null) {
+                if (src.getAction() != null) {
+                    forward.setAction(src.getAction());
+                }
+                Bundle extras = src.getExtras();
+                if (extras != null) {
+                    forward.putExtras(extras);
+                }
+            }
+            forward.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivity(forward);
+            finish();
+            return;
+        }
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        carLight = CarLight.get(this);
+        carLight.setListener(this);
         loadPackFromPrefs();
         showSystemBar = resolveEffectiveSystemBar();
         appliedSystemBar = showSystemBar;
@@ -123,6 +153,25 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         super.onCreate(savedInstanceState);
+        LauncherTrace.init(this);
+        quietMode = new QuietModeController(this, telemetry, new QuietModeController.Listener() {
+            @Override
+            public void changed(String state, String notice) {
+                if (!resumed || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (carControlDialog != null) {
+                    carControlDialog.setQuietMode(state);
+                }
+                quietLabel = state;
+                if (quietTile && bindings != null) {
+                    bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
+                }
+                if (notice != null && !notice.isEmpty()) {
+                    Toast.makeText(MainActivity.this, notice, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
         soundPlayer = new SafeClickSoundPlayer(this);
         soundPlayer.setMode(prefs.getString(PREF_SOUND_MODE, currentPack.tokens.soundMode));
 
@@ -161,10 +210,17 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
 
         telemetry.setListener(this);
         nowPlaying = new NowPlayingController(this);
-        nowPlaying.setMuteFeedback((ok,message)->{
-            if(isFinishing() || isDestroyed())return;
-            telemetry.requestImmediateRefresh();
-            if(!ok)Toast.makeText(this,"Check radio volume • See SXM Info",Toast.LENGTH_SHORT).show();
+        nowPlaying.setMuteFeedback(new SwitcherClient.SimpleCallback() {
+            @Override
+            public void onResult(boolean ok, String message) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                telemetry.requestImmediateRefresh();
+                if (!ok) {
+                    Toast.makeText(MainActivity.this, "Check radio volume", Toast.LENGTH_SHORT).show();
+                }
+            }
         });
         nowPlaying.setListener(new NowPlayingController.Listener() {
             @Override
@@ -175,7 +231,6 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                 }
             }
         });
-        // Register and request the initial widget once, from onResume.
     }
 
     private java.lang.ref.WeakReference<android.graphics.Bitmap> lastBoundCover =
@@ -219,12 +274,18 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         syncHomeAnimationsAndOverlayState();
         telemetry.start();
         refreshProjection();
+        if (quietMode != null && (quietTile || (carControlDialog != null && carControlDialog.getVisibility() == View.VISIBLE))) {
+            quietMode.refresh();
+        }
+        if (carLight != null) {
+            carLight.refresh();
+        }
         if (nowPlaying != null) {
+            nowPlaying.start();
             if (bindings != null) {
                 bindPlayerArt(nowPlaying.getState(), nowPlaying.getAlbumArt());
                 bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
             }
-            nowPlaying.start();
         }
         mainHandler.removeCallbacks(periodicTicker);
         mainHandler.post(periodicTicker);
@@ -239,21 +300,34 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
 
     @Override
     protected void onPause() {
-        if (switcherDialog != null) switcherDialog.dismissProjection();
-        projection.reset();
+        if (switcherDialog != null) {
+            switcherDialog.dismissProjection();
+        }
         resumed = false;
+        projection.reset();
         HomeRequests.paused(this);
         LauncherTrace.mark("home_pause");
-        quietEpoch++; quietReadPending=true;
         mainHandler.removeCallbacks(periodicTicker);
         syncHomeAnimationsAndOverlayState();
+        if (quietMode != null) {
+            quietMode.reset();
+        }
         telemetry.stop();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        if (switcherDialog != null) {
+            switcherDialog.dismissProjection();
+        }
+        if (quietMode != null) {
+            quietMode.reset();
+        }
         mainHandler.removeCallbacksAndMessages(null);
+        if (carLight != null) {
+            carLight.removeListener(this);
+        }
         telemetry.setListener(null);
         telemetry.stop();
         if (nowPlaying != null) {
@@ -267,14 +341,15 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         if (backgroundHost != null) {
             backgroundHost.setPaused(true);
         }
-        soundPlayer.release();
+        if (soundPlayer != null) {
+            soundPlayer.release();
+        }
         super.onDestroy();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        LauncherTrace.mark(hasFocus ? "home_focus" : "home_blur");
         if (hasFocus) {
             applySystemBarMode();
         }
@@ -319,30 +394,38 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         if (closeOverlays()) {
             return;
         }
-        if(bindings!=null && bindings.closeSetup())return;
+        if (bindings != null && bindings.closeSetup()) return;
         // Intentionally swallow Back at root HOME level just like stock Launcher.
     }
 
     private TelemetryModel.Snapshot effectiveTelemetrySnapshot(TelemetryModel.Snapshot base) {
         TelemetryModel.Snapshot snap = base == null ? TelemetryModel.Snapshot.EMPTY : base;
-        if (projectionTile) snap = snap.withOverlay(
-                java.util.Collections.singletonMap(ProjectionTile.STATUS, projection.label()));
-        if(quietTile) snap=snap.withOverlay(java.util.Collections.singletonMap(QuietTile.STATUS,quietLabel));
-        return nowPlaying != null ? snap.withOverlay(nowPlaying.buildTelemetryOverlay()) : snap;
+        Map<String, String> overlay = new LinkedHashMap<String, String>();
+        if (nowPlaying != null) {
+            overlay.putAll(nowPlaying.buildTelemetryOverlay());
+        }
+        String mapSource = bindings != null ? bindings.getActiveMapSource() : "none";
+        boolean mapActive = !"none".equals(mapSource);
+        overlay.put("map.active", mapActive ? "1" : "0");
+        overlay.put("map.source", mapSource);
+        overlay.put("car.day_mode", (carLight != null && carLight.isDay()) ? "1" : "0");
+        if (projectionTile) overlay.put(ProjectionTile.STATUS, projection.label());
+        if (quietTile) overlay.put(QuietTile.STATUS, quietLabel);
+        return snap.withOverlay(overlay);
     }
 
     @Override
     public void onTelemetryUpdated(TelemetryModel.Snapshot snapshot) {
+        if (resumed && quietMode != null) {
+            quietMode.profileChanged(quietTile || (carControlDialog != null && carControlDialog.getVisibility() == View.VISIBLE));
+        }
         if (snapshot != null) {
             String pKey = snapshot.getRaw("profile.key");
             String pName = snapshot.getRaw("profile.name");
             if (DriverProfileNormalizer.isValidProfileKey(pKey) && !pKey.equals(lastObservedProfileKey)) {
-                quietEpoch++; quietLabel="OFF"; quietInfo=""; quietReadPending=true;
                 lastObservedProfileKey = pKey;
-                if (projection.ready() && !pKey.equals(projection.driver())) {
-                    projection.reset();
-                    refreshProjection();
-                }
+                projection.reset();
+                refreshProjection();
                 if (ThemePackManager.applyProfileThemeIfNeeded(this, pKey, pName)) {
                     String displayProfile = DriverProfileNormalizer.cleanName(pName);
                     if (displayProfile.isEmpty()) {
@@ -352,18 +435,6 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                     return;
                 }
             }
-        }
-        if (snapshot!=null && snapshot.connected && quietTile && resumed && quietReadPending
-                && DriverProfileNormalizer.isValidProfileKey(snapshot.getRaw("profile.key")) && !faderBusy.get()) {
-            quietReadPending=false;
-            final int ticket=quietEpoch;
-            new Thread(()->{
-                final String state=com.gen5w.launcher.ipc.RadioAudio.quietStatus();
-                mainHandler.post(()->{
-                    if (ticket==quietEpoch && resumed && quietTile && !isFinishing() && !isDestroyed())
-                        showQuietLabel(state);
-                });
-            },"sonata-quiet-status").start();
         }
         TelemetryModel.Snapshot eff = effectiveTelemetrySnapshot(snapshot);
         if (bindings != null) {
@@ -382,6 +453,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         String sourceMode = prefs.getString(ThemePackLoader.PACK_PREF_SOURCE, "auto");
         currentPack = ThemePackLoader.load(this, sourceMode);
         quietTile = QuietTile.install(currentPack);
+        if (quietTile && resumed && quietMode != null) quietMode.refresh();
         projection.reset();
         projectionTile = ProjectionTile.install(currentPack);
         assets = new AssetResolver(this, currentPack.baseDir);
@@ -389,6 +461,51 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         String bgOverride = prefs.getString(PREF_BG_OVERRIDE, "");
         if (!bgOverride.isEmpty()) {
             currentPack.background.type = bgOverride;
+        }
+        currentPack.setDay(carLight.isDay());
+    }
+
+    /** The car went from day to night or back: the page takes the theme's other look as it stands. */
+    @Override
+    public void onCarLight(boolean day) {
+        if (currentPack != null && currentPack.isDay() != day) {
+            BackgroundSpec prevBg = currentPack.background;
+            String prevBitmap = prevBg != null ? prevBg.bitmapAsset : "";
+            currentPack.setDay(day);
+            if (bindings != null) {
+                bindings.applyLook();
+            }
+            if (prevBg == null || !prevBg.visualsEqual(currentPack.background)) {
+                String forgetRef = (!prevBitmap.isEmpty() && !prevBitmap.equals(currentPack.background.bitmapAsset))
+                        ? prevBitmap : "";
+                if (bindings != null && bindings.isSwiping()) {
+                    pendingBackgroundLookUpdate = true;
+                    pendingForgetBgBitmap = forgetRef;
+                } else {
+                    pendingBackgroundLookUpdate = false;
+                    pendingForgetBgBitmap = "";
+                    applyBackgroundSpec();
+                    if (!forgetRef.isEmpty() && assets != null) {
+                        assets.forget(forgetRef);
+                    }
+                }
+            }
+        }
+        if (bindings != null) {
+            bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
+        }
+    }
+
+    private void flushPendingBackgroundLookUpdate() {
+        if (!pendingBackgroundLookUpdate) {
+            return;
+        }
+        pendingBackgroundLookUpdate = false;
+        String forgetRef = pendingForgetBgBitmap;
+        pendingForgetBgBitmap = "";
+        applyBackgroundSpec();
+        if (!forgetRef.isEmpty() && assets != null) {
+            assets.forget(forgetRef);
         }
     }
 
@@ -405,6 +522,8 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         }
         lastLayoutW = w;
         lastLayoutH = h;
+        pendingBackgroundLookUpdate = false;
+        pendingForgetBgBitmap = "";
         if (bindings != null) {
             bindings.release();
             bindings = null;
@@ -428,10 +547,24 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         packLayer.addView(rendered);
 
         if (bindings != null) {
+            bindings.setMapStateListener(new Runnable() {
+                @Override
+                public void run() {
+                    if (bindings != null) {
+                        bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
+                    }
+                }
+            });
+            bindings.setSwipeSettledCallback(new Runnable() {
+                @Override
+                public void run() {
+                    flushPendingBackgroundLookUpdate();
+                }
+            });
             bindings.setAnimationsActive(resumed && "none".equals(resolveActiveOverlayName()));
             bindings.updateClock();
             if (nowPlaying != null) {
-                bindPlayerArt(nowPlaying.getState(), nowPlaying.getAlbumArt());
+                bindings.updateNowPlayingArt(nowPlaying.getAlbumArt());
             }
             bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
             bindings.updateSwitcher(latestSwitcherStatus);
@@ -467,7 +600,6 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
             }).show();
     }
 
-    private static final java.util.concurrent.atomic.AtomicBoolean faderBusy=new java.util.concurrent.atomic.AtomicBoolean();
     void refreshProjection() {
         if (projectionTile && resumed && bindings != null && bindings.setupVisible())
             projection.refresh();
@@ -491,78 +623,41 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         projection.toggle();
     }
 
-    private boolean quietTile;
-    private volatile int quietEpoch;
-    private String quietLabel="OFF";
-    private boolean quietReadPending=true;
-    private String quietInfo="";
-    private void showQuietLabel(String label) {
-        quietLabel=label;
-        if(bindings!=null) bindings.updateTelemetry(effectiveTelemetrySnapshot(telemetry.getLatest()));
-    }
-    private void toggleQuiet() {
-        if(!quietTile || !resumed) return;
-        final String profile=telemetry.getLatest().getRaw("profile.key");
-        if(!DriverProfileNormalizer.isValidProfileKey(profile) || !telemetry.getLatest().connected) {
-            Toast.makeText(this,"Waiting for driver profile",Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if(!faderBusy.compareAndSet(false,true)) return;
-        quietReadPending=false;
-        final int ticket=++quietEpoch; // Discard delayed status reads after a tap.
-        showQuietLabel("…");
-        new Thread(()->{
-            try {
-                SharedPreferences p=getApplicationContext().getSharedPreferences("quiet_position",0);
-                com.gen5w.launcher.ipc.QuietFader.Result result=
-                    com.gen5w.launcher.ipc.RadioAudio.moveFader(new com.gen5w.launcher.ipc.QuietFader.Session(){
-                        public boolean current(){
-                            TelemetryModel.Snapshot snap=telemetry.getLatest();
-                            return ticket==quietEpoch && snap.connected && profile.equals(snap.getRaw("profile.key"));
-                        }
-                        public int saved(){return p.getInt(profile,-1);}
-                        public boolean remember(int mark) {
-                            SharedPreferences.Editor e=p.edit();
-                            if(mark<0) e.remove(profile); else e.putInt(profile,mark);
-                            return e.commit();
-                        }
-                        public void sleep(int ms) throws InterruptedException {Thread.sleep(ms);}
-                    });
-                mainHandler.post(()->finishQuiet(ticket,result.label,result.detail));
-            } catch(Exception | LinkageError e) {
-                mainHandler.post(()->finishQuiet(ticket,"Check",e.getClass().getSimpleName()));
-            } finally { faderBusy.set(false); }
-        },"sonata-fader").start();
-    }
-    private void finishQuiet(int ticket,String label,String detail){
-        if(ticket!=quietEpoch || !resumed || !quietTile || isFinishing() || isDestroyed())return;
-        quietInfo="Quiet Mode   "+label+" • "+detail+"\n";
-        showQuietLabel(label);
-        Toast.makeText(this,"Check".equals(label)?"Check fader • See SXM Info":"Quiet Mode "+label,Toast.LENGTH_SHORT).show();
-    }
-
     private void handleWidgetAction(View view, ActionSpec action) {
         soundPlayer.playClick(view);
         if (action == null) {
             return;
         }
         String t = action.type;
-        if (QuietTile.TYPE.equals(t)) { toggleQuiet(); return; }
+        if (QuietTile.TYPE.equals(t) && quietMode != null) {
+            quietMode.toggle();
+            return;
+        }
         if (ProjectionTile.TYPE.equals(t)) {
             toggleProjection();
             return;
         }
-        if ("sxm_info".equals(t)){
-            if (nowPlaying!=null && nowPlaying.showNatureInfo(this)) return;
-            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.13")
-                .setMessage(nowPlaying==null?"Player inactive":quietInfo+nowPlaying.satelliteDiagnostics())
-                .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
-                .setPositiveButton("OK",null).show();
-            return;
-        }
-        if ("open_car_controls".equals(t)
+        if ("preset".equals(t) && opensCarMap(action.cmd) && LiveMapView.showsPhoneMap(view)) {
+            // A tap on the map opens the map that is shown.
+            AppLauncher.launchPreset(this, "android_auto");
+        } else if ("sxm_info".equals(t)) {
+            if (nowPlaying != null && nowPlaying.showNatureInfo(this)) return;
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Radio")
+                    .setMessage(nowPlaying == null ? "Player inactive" : nowPlaying.satelliteDiagnostics())
+                    .setNeutralButton("Restore audio", (dialog, which) -> confirmAudioRestore())
+                    .setPositiveButton("OK", null)
+                    .show();
+        } else if ("open_car_controls".equals(t)
                 || ("preset".equals(t) && "car_controls_popup".equalsIgnoreCase(action.cmd))) {
             openCarControlOverlay();
+        } else if ("preset".equals(t) && ("quiet_mode".equalsIgnoreCase(action.cmd) || "quiet".equalsIgnoreCase(action.cmd))) {
+            StockMenuCatalog.StockItem stock = StockMenuCatalog.findPresetItem("quiet_mode");
+            if (stock != null && stock.isTargetAvailable(getPackageManager())) {
+                AppLauncher.launchAction(this, action);
+            } else if (quietMode != null) {
+                quietMode.toggle();
+            }
         } else if (("preset".equals(t) || "car_cmd".equals(t))
                 && NowPlayingController.isMediaCommand(action.cmd)) {
             if (nowPlaying != null) {
@@ -636,6 +731,12 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         } else if ("reload_pack".equals(t)) {
             reloadThemePack();
         }
+    }
+
+    private static boolean opensCarMap(String preset) {
+        return "map".equalsIgnoreCase(preset) || "map_app".equalsIgnoreCase(preset)
+                || "navi".equalsIgnoreCase(preset) || "navigation".equalsIgnoreCase(preset)
+                || "navi_app".equalsIgnoreCase(preset);
     }
 
     private boolean handleWidgetLongAction(View sourceView, ActionSpec action) {
@@ -967,6 +1068,13 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                 }
 
                 @Override
+                public void onQuietModeRequested() {
+                    if (quietMode != null) {
+                        quietMode.toggle();
+                    }
+                }
+
+                @Override
                 public void onCommandDispatched() {
                     telemetry.requestImmediateRefresh();
                 }
@@ -978,6 +1086,9 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         carControlDialog.bringToFront();
         syncHomeAnimationsAndOverlayState();
         carControlDialog.update(telemetry.getLatest());
+        if (quietMode != null) {
+            quietMode.refresh();
+        }
         telemetry.requestImmediateRefresh();
     }
 
@@ -1021,9 +1132,12 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
             appDrawer.setVisibility(View.GONE);
             closed = true;
         }
-        if (switcherDialog != null && switcherDialog.getVisibility() == View.VISIBLE) {
-            switcherDialog.setVisibility(View.GONE);
-            closed = true;
+        if (switcherDialog != null) {
+            switcherDialog.dismissProjection();
+            if (switcherDialog.getVisibility() == View.VISIBLE) {
+                switcherDialog.setVisibility(View.GONE);
+                closed = true;
+            }
         }
         if (stockButtonsOverlay != null && stockButtonsOverlay.getVisibility() == View.VISIBLE) {
             stockButtonsOverlay.setVisibility(View.GONE);
@@ -1044,22 +1158,16 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     }
 
     private void pollSwitcher(final String command) {
-        final long sent = SystemClock.uptimeMillis();
         if ("STATUS".equals(command)) {
-            if (sent - lastStatus < 300L) return;
-            lastStatus = sent;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastStatus < 300L) return;
+            lastStatus = now;
         }
         SwitcherClient.sendAsync(command, new SwitcherClient.Callback() {
             @Override
             public void onResult(SwitcherClient.Status status) {
                 if (isFinishing() || isDestroyed()) {
                     return;
-                }
-                long latency = SystemClock.uptimeMillis() - sent;
-                if (latency >= 500L) LauncherTrace.mark("switcher_ms_" + latency);
-                if (lastReachable != status.serviceReachable) {
-                    lastReachable = status.serviceReachable;
-                    LauncherTrace.mark(lastReachable ? "switcher_online" : "switcher_offline");
                 }
                 latestSwitcherStatus = status;
                 if (bindings != null) {
@@ -1077,6 +1185,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
                         return;
                     }
                     if (switcherDialog != null) {
+                        switcherDialog.dismissProjection();
                         switcherDialog.setVisibility(View.GONE);
                         syncHomeAnimationsAndOverlayState();
                     }

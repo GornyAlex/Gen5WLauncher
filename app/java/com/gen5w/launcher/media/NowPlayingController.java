@@ -1,6 +1,5 @@
 package com.gen5w.launcher.media;
 
-import com.gen5w.launcher.LauncherTrace;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
@@ -24,8 +23,10 @@ import android.view.KeyEvent;
 
 import com.gen5w.launcher.action.AppLauncher;
 import com.gen5w.launcher.ipc.NowPlayingNormalizer;
-import com.gen5w.launcher.ipc.SwitcherClient;
+import com.gen5w.launcher.LauncherTrace;
 import com.gen5w.launcher.ipc.RadioAudio;
+import com.gen5w.launcher.ipc.RadioLevel;
+import com.gen5w.launcher.ipc.SwitcherClient;
 import com.gen5w.launcher.ipc.UserMute;
 import com.gen5w.launcher.model.ActionSpec;
 import com.gen5w.launcher.render.AssetResolver;
@@ -76,9 +77,6 @@ public final class NowPlayingController {
     private static final int BT_CMD_NEXT = 7;
     private static final int BT_CMD_PREV = 8;
 
-    private final MediaSelection selection = new MediaSelection();
-    private int refreshSequence;
-    private long lastRefresh = -1000;
     private final Context appContext;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService artDecodeExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -107,14 +105,32 @@ public final class NowPlayingController {
     private int lastArtworkHash = 0;
     private int lastArtworkLen = 0;
     private String lastArtworkUri = "";
-    private volatile int artworkDecodeSeq = 0;
+    private volatile int artworkDecodeSeq;
+    private final MediaSelection selection = new MediaSelection();
+    private int refreshSequence;
+    private long lastRefresh = -1000L;
 
     private final Gen5wBluetooth btTransport;
+    private volatile int btEpoch;
+    private volatile boolean released;
     private volatile Object btAvrcpProxy;
     private volatile boolean btAvrcpRequested;
     private volatile int btRequestGeneration;
     private long btRetryAt;
     private volatile int btProfileId = -1;
+
+    private final ExecutorService muteExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "gen5w-radio-mute");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    private volatile int muteEpoch;
+    private boolean mutePending;
+    private SwitcherClient.SimpleCallback muteFeedback;
+    private String muteInfo = "";
 
     private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
         @Override
@@ -122,11 +138,7 @@ public final class NowPlayingController {
             if (intent == null) {
                 return;
             }
-            if (released) return;
-            long start = SystemClock.uptimeMillis();
             handleBroadcastIntent(intent);
-            long cost = SystemClock.uptimeMillis() - start;
-            if (cost >= 150) LauncherTrace.mark("media_ms_" + cost);
         }
     };
 
@@ -277,18 +289,22 @@ public final class NowPlayingController {
 
     public NowPlayingController(Context context) {
         this.appContext = context.getApplicationContext();
-        btTransport = new Gen5wBluetooth(appContext, mainHandler);
         natureArt = new NatureArtwork(appContext);
         radioArtwork = new RadioArtwork(appContext, new RadioArtwork.Output() {
-            @Override public void display(Bitmap bitmap, String key, String origin) {
-                if (bitmap == null) return;
+            @Override
+            public void display(Bitmap bitmap, String key, String origin) {
+                if (bitmap == null) {
+                    return;
+                }
                 currentAlbumArt = bitmap;
-                currentState = currentState.copy();
-                currentState.hasArtwork = true;
+                NowPlayingNormalizer.State copy = currentState.copy();
+                copy.hasArtwork = true;
+                currentState = copy;
                 notifyListener();
             }
         });
         initRemoteSlots();
+        btTransport = new Gen5wBluetooth(appContext, mainHandler);
     }
 
     private void initRemoteSlots() {
@@ -331,21 +347,33 @@ public final class NowPlayingController {
     }
 
     public Map<String, String> buildTelemetryOverlay() {
-        NowPlayingNormalizer.State state=currentState;
-        Map<String,String> view=state.toTelemetryMap(SystemClock.elapsedRealtime());
-        if(RadioAudio.held(state.sourceId))view.put("audio.muted","1");
+        NowPlayingNormalizer.State state = currentState;
+        Map<String, String> view = state.toTelemetryMap(SystemClock.elapsedRealtime());
+        if (RadioAudio.held(state.sourceId)) {
+            view.put("audio.muted", "1");
+        }
         return view;
     }
 
     public void start() {
-        RadioAudio.prepare(appContext);
+        try {
+            muteExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (!released) {
+                        RadioAudio.prepare(appContext);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
         if (!receiverRegistered) {
             IntentFilter filter = new IntentFilter();
             for (String act : NowPlayingNormalizer.ALL_MEDIA_BROADCAST_ACTIONS) {
                 filter.addAction(act);
             }
+            for (String signal : MediaSelection.SIGNALS) filter.addAction(signal);
             try {
-                for (String signal : MediaSelection.SIGNALS) filter.addAction(signal);
                 appContext.registerReceiver(mediaReceiver, filter);
                 receiverRegistered = true;
             } catch (Throwable ignored) {
@@ -375,12 +403,8 @@ public final class NowPlayingController {
     }
 
     public void release() {
-        released=true;
-        btTransport.close();
-        btRequestGeneration++;
-        closeBtProxy(btProfileId, btAvrcpProxy);
-        btAvrcpProxy=null;
-        muteFeedback=null;
+        released = true;
+        muteFeedback = null;
         muteExecutor.shutdownNow();
         if (receiverRegistered) {
             try {
@@ -389,6 +413,7 @@ public final class NowPlayingController {
             }
             receiverRegistered = false;
         }
+        leaveBluetooth();
         for (RemoteMediaSlot slot : remoteSlots.values()) {
             if (slot != null) {
                 slot.cancelBindTimeout();
@@ -445,8 +470,8 @@ public final class NowPlayingController {
         if (sourceChanged) {
             LauncherTrace.mark("source_" + next.sourceId);
             if ("nature_sound".equals(currentState.sourceId)) clearNature();
-            sourceEpoch++;
-            if ("bt_audio".equals(currentState.sourceId)) btTransport.close();
+            muteEpoch++;
+            if ("bt_audio".equals(currentState.sourceId) && !"bt_audio".equals(next.sourceId)) leaveBluetooth();
             RadioAudio.forget();
             radioArtwork.stop();
             resetArtwork();
@@ -598,7 +623,6 @@ public final class NowPlayingController {
         // GPM can include art without the ARTWORK bit and can send empty
         // placeholders on subsequent time ticks. Keep a successful same-track cover.
         ProjectionArt art = ProjectionArt.find(data);
-        ProjectionSamples.observe(appContext, data, art, projectionTrack);
         currentState = currentState.copy();
         currentState.hasArtwork = currentAlbumArt != null;
         currentState.artworkRawBytes = null;
@@ -789,51 +813,102 @@ public final class NowPlayingController {
                 || "media_open".equals(low);
     }
 
-    private final ExecutorService muteExecutor=Executors.newSingleThreadExecutor();
-    private volatile int sourceEpoch;
-    private boolean mutePending;
-    private volatile boolean released;
-    private SwitcherClient.SimpleCallback muteFeedback;
-    private String muteInfo="";
-    public void setMuteFeedback(SwitcherClient.SimpleCallback cb){muteFeedback=cb;}
+    public void setMuteFeedback(SwitcherClient.SimpleCallback cb) {
+        muteFeedback = cb;
+    }
 
-    private void muteFinished(boolean ok,String status) {
-        mutePending=false;
-        if(released)return;
-        muteInfo=status;
-        if(muteFeedback!=null)muteFeedback.onResult(ok,status);
+    private void muteFinished(boolean ok, String status) {
+        mutePending = false;
+        if (released) {
+            return;
+        }
+        muteInfo = status;
+        if (muteFeedback != null) {
+            muteFeedback.onResult(ok, status);
+        }
     }
 
     private void toggleRadio(final String source) {
-        if(mutePending || released)return;
-        final int epoch=sourceEpoch;
-        mutePending=true;
-        muteInfo="Reading user mute";
-        SwitcherClient.sendCarCommandAsync("radio_user_mute","",(ok,status)->{
-            if(released)return;
-            // A missing interface is the only reply that guarantees no write was tried.
-            // Never replay a command after a timeout, rejection or ambiguous result.
-            if(!ok && status!=null && status.startsWith(UserMute.NO_API)
-                    && source.equals(currentState.sourceId)){
-                muteExecutor.execute(()->{
-                    if(released)return;
-                    if(!source.equals(currentState.sourceId)){
-                        mainHandler.post(()->muteFinished(false,"Source changed"));
-                        return;
+        if (mutePending || released) {
+            return;
+        }
+        final int epoch = muteEpoch;
+        mutePending = true;
+        muteInfo = "Reading user mute";
+        SwitcherClient.sendCarCommandAsync("radio_user_mute", "", new SwitcherClient.SimpleCallback() {
+            @Override
+            public void onResult(boolean ok, final String status) {
+                if (released) {
+                    mutePending = false;
+                    return;
+                }
+                // A missing interface is the only reply that guarantees no write was tried.
+                // Never replay a command after a timeout, rejection or ambiguous result.
+                if (!ok && status != null && status.startsWith(UserMute.NO_API)
+                        && source.equals(currentState.sourceId)) {
+                    try {
+                        muteExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                boolean resultOk = false;
+                                String resultText = "Mute failed";
+                                boolean shouldNotify = false;
+                                try {
+                                    if (released) {
+                                        return;
+                                    }
+                                    if (!source.equals(currentState.sourceId)) {
+                                        resultOk = false;
+                                        resultText = "Source changed";
+                                        shouldNotify = true;
+                                        return;
+                                    }
+                                    UserMute.Result result = RadioAudio.toggle(source, new RadioLevel.Guard() {
+                                        @Override
+                                        public boolean active() {
+                                            return !released && muteEpoch == epoch
+                                                    && source.equals(currentState.sourceId);
+                                        }
+                                    });
+                                    resultOk = result.ok;
+                                    resultText = result.text + (result.ok ? "" : "\nSvc " + status.substring(UserMute.NO_API.length()));
+                                    shouldNotify = true;
+                                } catch (Throwable t) {
+                                    resultOk = false;
+                                    resultText = "Mute " + t.getClass().getSimpleName();
+                                    shouldNotify = true;
+                                } finally {
+                                    final boolean finalOk = resultOk;
+                                    final String finalText = resultText;
+                                    final boolean notify = shouldNotify;
+                                    mainHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (notify) {
+                                                muteFinished(finalOk, finalText);
+                                            } else {
+                                                mutePending = false;
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    } catch (Throwable rejected) {
+                        muteFinished(false, "Mute executor unavailable");
                     }
-                    UserMute.Result result=RadioAudio.toggle(source,()->!released && sourceEpoch==epoch && source.equals(currentState.sourceId));
-                    String text=result.text+(result.ok?"":"\nSvc "+status.substring(UserMute.NO_API.length()));
-                    mainHandler.post(()->muteFinished(result.ok,text));
-                });
-            }else muteFinished(ok,"Svc "+status);
+                } else {
+                    muteFinished(ok, "Svc " + status);
+                }
+            }
         });
     }
 
     // Same AudioManager route as B2. Do not duplicate a key through HomeSwitcher.
     private void satelliteKey(int keyCode) {
-        boolean sent=dispatchAudioManagerMediaKey(keyCode);
-        String name=keyCode==KeyEvent.KEYCODE_MEDIA_NEXT ? "next" : "prev";
-        radioArtwork.transport("AudioManager "+name+(sent?" sent":" failed"));
+        boolean sent = dispatchAudioManagerMediaKey(keyCode);
+        String name = keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ? "next" : "prev";
+        radioArtwork.transport("AudioManager " + name + (sent ? " sent" : " failed"));
     }
 
     public boolean dispatchMediaCommand(Context activityContext, String rawCmd) {
@@ -862,11 +937,16 @@ public final class NowPlayingController {
                 toggleRadio(src);
                 handledByOem = true;
             } else if ("sxm".equals(src)) {
-                final int key=isNext ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
-                radioArtwork.stepSatellite(isNext,new Runnable(){ public void run(){
-                    if ("sxm".equals(currentState.sourceId)) satelliteKey(key);
-                }});
-                handledByOem=true;
+                final int key = isNext ? KeyEvent.KEYCODE_MEDIA_NEXT : KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                radioArtwork.stepSatellite(isNext, new Runnable() {
+                    @Override
+                    public void run() {
+                        if ("sxm".equals(currentState.sourceId)) {
+                            satelliteKey(key);
+                        }
+                    }
+                });
+                handledByOem = true;
             } else {
                 int rCmd = isNext ? RADIO_CMD_NEXT : RADIO_CMD_PREV;
                 handledByOem = sendRemoteSlotCommand(remoteSlots.get("radio"), rCmd, keyCode, svcCmd);
@@ -874,8 +954,8 @@ public final class NowPlayingController {
         } else if ("bt_audio".equals(src)) {
             int btCmd = isNext ? BT_CMD_NEXT
                     : (isPrev ? BT_CMD_PREV : (currentState.playing ? BT_CMD_PAUSE : BT_CMD_PLAY));
-            dispatchBluetooth(btCmd, svcCmd, false);
-            handledByOem = true; // This route owns the single fallback, including both arrows.
+            dispatchBluetooth(btCmd, svcCmd);
+            handledByOem = true;
         } else if (remoteSlots.containsKey(src)) {
             int mCmd = isNext ? REMOTE_CMD_NEXT : (isPrev ? REMOTE_CMD_PREV : REMOTE_CMD_PLAY_PAUSE);
             handledByOem = sendRemoteSlotCommand(remoteSlots.get(src), mCmd, keyCode, svcCmd);
@@ -940,9 +1020,9 @@ public final class NowPlayingController {
         return AppLauncher.launchPreset(ctx, "mediagate");
     }
 
-    public String satelliteDiagnostics(){
-        String radio=radioArtwork.diagnostics();
-        return muteInfo.isEmpty()?radio:"Mute    "+muteInfo+"\n"+radio;
+    public String satelliteDiagnostics() {
+        String radio = radioArtwork.diagnostics();
+        return muteInfo.isEmpty() ? radio : "Mute    " + muteInfo + "\n" + radio;
     }
 
     private boolean dispatchAudioManagerMediaKey(int keyCode) {
@@ -956,8 +1036,11 @@ public final class NowPlayingController {
             KeyEvent up = new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0);
             am.dispatchMediaKeyEvent(down);
             // Once DOWN is accepted, a failed UP must not generate another play/pause.
-            try { am.dispatchMediaKeyEvent(up); }
-            catch(Throwable error){return keyCode==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;}
+            try {
+                am.dispatchMediaKeyEvent(up);
+            } catch (Throwable error) {
+                return keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+            }
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -1079,29 +1162,50 @@ public final class NowPlayingController {
         return ok;
     }
 
+    private void leaveBluetooth() {
+        btEpoch++;
+        btTransport.close();
+        btRequestGeneration++;
+        btAvrcpRequested = false;
+        btRetryAt = 0L;
+        closeBtProxy(btProfileId, btAvrcpProxy);
+        btAvrcpProxy = null;
+    }
+
     private static void closeBtProxy(int id, Object proxy) {
-        if (id < 0 || !(proxy instanceof BluetoothProfile)) return;
+        if (id < 0 || !(proxy instanceof BluetoothProfile)) {
+            return;
+        }
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter != null) adapter.closeProfileProxy(id, (BluetoothProfile) proxy);
-        } catch (Exception | LinkageError ignored) { }
+            if (adapter != null) {
+                adapter.closeProfileProxy(id, (BluetoothProfile) proxy);
+            }
+        } catch (Exception | LinkageError ignored) {
+        }
     }
 
     private void ensureBtAvrcpProxy() {
         long now = SystemClock.elapsedRealtime();
-        if (released || btAvrcpProxy != null || btAvrcpRequested || now < btRetryAt) return;
+        if (released || btAvrcpProxy != null || btAvrcpRequested || now < btRetryAt) {
+            return;
+        }
         btRetryAt = now + 3000L;
         final int generation = ++btRequestGeneration;
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null) {
-                LauncherTrace.mark("bt_no_adapter");
                 return;
             }
             final int profileId = resolveAvrcpControllerProfileId();
+            if (profileId < 0) {
+                btRequestGeneration++;
+                return;
+            }
             btAvrcpRequested = true;
             boolean accepted = adapter.getProfileProxy(appContext, new BluetoothProfile.ServiceListener() {
-                @Override public void onServiceConnected(int profile, BluetoothProfile proxy) {
+                @Override
+                public void onServiceConnected(int profile, BluetoothProfile proxy) {
                     if (released || generation != btRequestGeneration) {
                         closeBtProxy(profile, proxy);
                         return;
@@ -1109,33 +1213,34 @@ public final class NowPlayingController {
                     btProfileId = profile;
                     btAvrcpProxy = proxy;
                     btAvrcpRequested = false;
-                    LauncherTrace.mark("bt_connected");
                 }
-                @Override public void onServiceDisconnected(int profile) {
-                    if (generation != btRequestGeneration) return;
+
+                @Override
+                public void onServiceDisconnected(int profile) {
+                    if (generation != btRequestGeneration) {
+                        return;
+                    }
                     btAvrcpProxy = null;
                     btAvrcpRequested = false;
-                    LauncherTrace.mark("bt_disconnected");
                 }
             }, profileId);
             if (!accepted) {
+                btRequestGeneration++;
                 btAvrcpRequested = false;
-                LauncherTrace.mark("bt_bind_failed");
                 return;
             }
-            mainHandler.postDelayed(() -> {
-                if (!released && generation == btRequestGeneration && btAvrcpRequested && btAvrcpProxy == null) {
-                    btRequestGeneration++;
-                    btAvrcpRequested = false;
-                    LauncherTrace.mark("bt_bind_timeout");
+            mainHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!released && generation == btRequestGeneration && btAvrcpRequested && btAvrcpProxy == null) {
+                        btRequestGeneration++;
+                        btAvrcpRequested = false;
+                    }
                 }
             }, 3000L);
-        } catch (SecurityException denied) {
-            btAvrcpRequested = false;
-            LauncherTrace.mark("bt_denied");
         } catch (Exception | LinkageError unavailable) {
+            btRequestGeneration++;
             btAvrcpRequested = false;
-            LauncherTrace.mark("bt_bind_failed");
         }
     }
 
@@ -1153,78 +1258,94 @@ public final class NowPlayingController {
     }
 
     private boolean stillBluetooth(int epoch, long sent) {
-        return !released && sourceEpoch == epoch && "bt_audio".equals(currentState.sourceId)
+        return !released && btEpoch == epoch && "bt_audio".equals(currentState.sourceId)
                 && SystemClock.elapsedRealtime() - sent < 1200L;
     }
 
-    // Consume a Bluetooth-only long click even if the firmware lacks the wheel route.
-    // The short-click route must never run on the same gesture.
     public boolean dispatchBluetoothWheel(String cmd) {
         if (released || !"bt_audio".equals(currentState.sourceId)) return false;
         boolean next = "media_next".equals(cmd);
         if (!next && !"media_prev".equals(cmd) && !"media_previous".equals(cmd)) return false;
         dispatchBluetooth(next ? BT_CMD_NEXT : BT_CMD_PREV, null, true);
-        int epoch = sourceEpoch;
+        int epoch = btEpoch;
         mainHandler.postDelayed(() -> {
-            if (!released && sourceEpoch == epoch) requestWidgetUpdate();
+            if (!released && btEpoch == epoch) requestWidgetUpdate();
         }, 500L);
         return true;
     }
 
-    private void dispatchBluetooth(int command, String fallback, boolean wheel) {
-        if (released) return;
-        LauncherTrace.mark(command == BT_CMD_PLAY ? "bt_play" : command == BT_CMD_PAUSE
-                ? "bt_pause" : command == BT_CMD_NEXT ? "bt_next" : "bt_prev");
-        final int epoch = sourceEpoch;
+    private void dispatchBluetooth(final int command, final String fallback) {
+        dispatchBluetooth(command, fallback, false);
+    }
+
+    private void dispatchBluetooth(final int command, final String fallback, final boolean wheel) {
+        if (released) {
+            return;
+        }
+        final int epoch = btEpoch;
         final long sent = SystemClock.elapsedRealtime();
-        boolean direct = btTransport.prepare();
-        if (!direct) ensureBtAvrcpProxy();
-        Runnable dispatch = () -> {
-            if (!stillBluetooth(epoch, sent)) return;
-            try {
-                remoteCmdExecutor.execute(() -> {
-                    if (!stillBluetooth(epoch, sent)) return;
-                    boolean toggle = command == BT_CMD_PLAY || command == BT_CMD_PAUSE;
-                    if (btTransport.send(toggle, command == BT_CMD_NEXT, wheel, () -> stillBluetooth(epoch, sent))) return;
-                    if (wheel) return;
-                    if (!stillBluetooth(epoch, sent)) return;
-                    LauncherTrace.mark("bt_compat");
-                    Object proxy = btAvrcpProxy;
-                    if (proxy != null && sendBtAvrcpCommand(proxy, command)) return;
-                    if (!stillBluetooth(epoch, sent)) return;
-                    // The generic AudioManager call has no delivery result. One system
-                    // media key via HomeSwitcher avoids a swallowed toggle or double skip.
-                    SwitcherClient.sendCarCommandAsync(fallback, "", (ok, msg) ->
-                            LauncherTrace.mark(ok ? "bt_key_sent" : "bt_key_failed"));
-                });
-            } catch (java.util.concurrent.RejectedExecutionException closed) {
-                LauncherTrace.mark("bt_key_failed");
+        final Gen5wBluetooth.Guard guard = new Gen5wBluetooth.Guard() {
+            @Override
+            public boolean active() {
+                return stillBluetooth(epoch, sent);
             }
         };
-        if (!direct && btAvrcpRequested && btAvrcpProxy == null) mainHandler.postDelayed(dispatch, 250L);
-        else dispatch.run();
+        boolean direct = btTransport.prepare();
+        if (!direct) {
+            ensureBtAvrcpProxy();
+        }
+        Runnable dispatch = new Runnable() {
+            @Override
+            public void run() {
+                if (!guard.active()) {
+                    return;
+                }
+                try {
+                    remoteCmdExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            boolean toggle = command == BT_CMD_PLAY || command == BT_CMD_PAUSE;
+                            if (btTransport.send(toggle, command == BT_CMD_NEXT, guard, wheel) || wheel) {
+                                return;
+                            }
+                            Object proxy = btAvrcpProxy;
+                            if (proxy != null) {
+                                if (!btTransport.modeAllowsBluetooth() || !guard.active()) {
+                                    return;
+                                }
+                                if (sendBtAvrcpCommand(proxy, command)) {
+                                    return;
+                                }
+                            }
+                            // AudioManager has no delivery result. Use just one system key.
+                            if (btTransport.modeAllowsBluetooth() && guard.active()) {
+                                SwitcherClient.sendCarCommandAsync(fallback, "", null);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        if (!direct && btAvrcpRequested && btAvrcpProxy == null) {
+            mainHandler.postDelayed(dispatch, 250L);
+        } else {
+            dispatch.run();
+        }
     }
 
     private boolean sendBtAvrcpCommand(Object proxy, int command) {
         try {
             Method m = proxy.getClass().getMethod("sendBTAudioCommand", int.class, int.class);
-            Object result = m.invoke(proxy, command, 0);
-            if (Boolean.FALSE.equals(result)) {
-                LauncherTrace.mark("bt_rejected");
-                return false;
-            }
-            LauncherTrace.mark("bt_native_ok");
-            return true;
+            Object result = m.invoke(proxy, Integer.valueOf(command), Integer.valueOf(0));
+            return !Boolean.FALSE.equals(result);
         } catch (java.lang.reflect.InvocationTargetException failure) {
             if (failure.getCause() instanceof SecurityException) {
-                LauncherTrace.mark("bt_denied");
                 return false;
             }
             // A remote error after dispatch is ambiguous. Never send a second toggle.
-            LauncherTrace.mark("bt_uncertain");
             return true;
         } catch (Exception | LinkageError missing) {
-            LauncherTrace.mark("bt_unavailable");
             return false;
         }
     }
