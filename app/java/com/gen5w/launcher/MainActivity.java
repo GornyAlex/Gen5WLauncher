@@ -554,7 +554,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
         }
         if ("sxm_info".equals(t)){
             if (nowPlaying!=null && nowPlaying.showNatureInfo(this)) return;
-            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.12")
+            new android.app.AlertDialog.Builder(this).setTitle("Radio  •  B5.13")
                 .setMessage(nowPlaying==null?"Player inactive":quietInfo+nowPlaying.satelliteDiagnostics())
                 .setNeutralButton("Restore audio",(dialog,which)->confirmAudioRestore())
                 .setPositiveButton("OK",null).show();
@@ -639,6 +639,7 @@ public final class MainActivity extends Activity implements TelemetryModel.Liste
     }
 
     private boolean handleWidgetLongAction(View sourceView, ActionSpec action) {
+        if (action != null && nowPlaying != null && nowPlaying.dispatchBluetoothWheel(action.cmd)) return true;
         if(action!=null && "media_play_pause".equals(action.cmd) && nowPlaying!=null){
             String source=nowPlaying.getState().sourceId;
             if(!"radio".equals(source) && !"sxm".equals(source))return false;

@@ -2291,7 +2291,8 @@ public final class LayoutEngine {
                 }
             }
         });
-        if(action!=null && "media_play_pause".equals(action.cmd)){
+        if (action != null && ("media_play_pause".equals(action.cmd) || "media_prev".equals(action.cmd)
+                || "media_previous".equals(action.cmd) || "media_next".equals(action.cmd))) {
             view.setOnLongClickListener(new View.OnLongClickListener(){
                 @Override public boolean onLongClick(View v){
                     return handler!=null && handler.onLongAction(v,node,action);

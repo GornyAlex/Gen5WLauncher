@@ -1,5 +1,7 @@
 package android.content;
 public class Context {
+ public boolean bindService(Intent i,ServiceConnection c,int flags){return false;}
+ public void unbindService(ServiceConnection c){}
  public java.io.File getFilesDir(){return files;}
  public java.io.File files;
  public static boolean radioGranted=true;

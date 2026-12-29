@@ -22,7 +22,7 @@ public final class LauncherTrace {
     public static void init(Context context) {
         if (app == null) {
             app = context.getApplicationContext();
-            mark("start_b512");
+            mark("start_b513");
         }
     }
 

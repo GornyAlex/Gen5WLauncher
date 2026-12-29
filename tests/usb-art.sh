@@ -11,16 +11,25 @@ sed -e 's|^export PATH=.*|export PATH="$MOCK/bin:/bin:/usr/bin"|' \
     -e 's|/proc/|"$MOCK/proc/"|g' usb-sonata-logs/NEMESIS.sh > "$usb/NEMESIS.sh"
 for program in getprop logcat dumpsys sync ps; do
     echo '#!/bin/sh' > "$usb/bin/$program"
+    if [ "$program" = logcat ]; then
+        echo 'echo "12-28 17:27:24.510 V/ModeKeyDispatcher: KEYCODE_CHANNEL_UP deviceId=5"' >> "$usb/bin/$program"
+        echo 'echo "12-28 17:27:24.511 V/ModeKeyDispatcher: KEYCODE_MEDIA_NEXT title=Private"' >> "$usb/bin/$program"
+    fi
     echo 'exit 0' >> "$usb/bin/$program"
     chmod +x "$usb/bin/$program"
 done
 export MOCK="$usb"
-mkdir "$usb/proc"
+mkdir -p "$usb/proc" "$usb/none/dropbox"
+cat > "$usb/none/dropbox/system_app_crash@123.txt" <<'EOF'
+Process: com.daudio.av.app.btaudio.ui
+Private message
+    at com.daudio.av.app.btaudio.control.BluetoothPlayerManager.update(BluetoothPlayerManager.java:3403)
+EOF
 touch "$usb/proc/uptime" "$usb/proc/meminfo" "$usb/proc/loadavg"
 for name in example samples; do
     cp -R "$b/$name" "$usb/files"
     src="$usb/files/aa-art-b512"
-    echo '1798495498377 200413 start_b512' > "$usb/files/home-events.log"
+    echo '1798495498377 200413 start_b513' > "$usb/files/home-events.log"
     echo private > "$src/art24.png"
     echo private > "$src/sample.tmp"
     if [ "$name" = example ]; then
@@ -30,13 +39,19 @@ for name in example samples; do
         dest="$usb/Sonata-Logs-2"
     fi
     echo '1798495498477 200513 bt_prev' >> "$usb/files/home-events.log"
-    echo '1798495498478 200514 bt_native_ok' >> "$usb/files/home-events.log"
+    echo '1798495498478 200514 bt_oem_toggle' >> "$usb/files/home-events.log"
     echo '1798495498479 200515 bt_private' >> "$usb/files/home-events.log"
+    echo '1798495498480 200516 bt_wheel_up' >> "$usb/files/home-events.log"
     sh "$usb/NEMESIS.sh"
+    grep -q 'bt_wheel_up' "$dest/launcher.txt"
+    grep -q 'KEYCODE_CHANNEL_UP' "$dest/bluetooth.txt"
+    if grep -q Private "$dest/bluetooth.txt"; then exit 1; fi
+    grep -q 'BluetoothPlayerManager.java:3403' "$dest/report.txt"
+    if grep -q 'Private message' "$dest/report.txt"; then exit 1; fi
     grep -q 'END OF SNAPSHOT' "$dest/report.txt"
-    grep -q 'start_b512' "$dest/launcher.txt"
+    grep -q 'start_b513' "$dest/launcher.txt"
     grep -q 'bt_prev' "$dest/launcher.txt"
-    grep -q 'bt_native_ok' "$dest/launcher.txt"
+    grep -q 'bt_oem_toggle' "$dest/launcher.txt"
     if grep -q 'bt_private' "$dest/launcher.txt"; then exit 1; fi
     cmp "$src/index.csv" "$dest/aa-art/index.csv"
     for f in "$src"/art[01][0-9].png "$src"/art2[0-3].png; do
@@ -48,5 +63,5 @@ for name in example samples; do
     mv "$usb/files" "$usb/$name"
 done
 sh "$usb/NEMESIS.sh"
-grep -q 'No readable B5.12' "$usb/Sonata-Logs-3/report.txt"
-echo 'USB 1.6: two independent exports, bounds, symlink exclusion, older version without artwork OK'
+grep -q 'No readable Android Auto' "$usb/Sonata-Logs-3/report.txt"
+echo 'USB 1.7: two independent exports, bounds, symlink exclusion, older version without artwork OK'

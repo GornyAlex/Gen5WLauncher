@@ -1,8 +1,17 @@
-# Sonata Hybrid • RadioArt HEV B5.12
+# Sonata Hybrid • RadioArt HEV B5.13
 
 This development branch starts from DVWburner/Gen5WLauncher v0.6.5 (e459f58). The theme remains a separate download. The application and NEMESIS package IDs are unchanged.
 
 **Source branch for owners and developers.** The upstream downloads linked from the main README do not include these changes. This build shares both the NEMESIS ID `gen5w.launcher` and Android package `com.gen5w.launcher` with the original. Do not install it alongside the original or assume an update signed by another key will work.
+
+## B5.13
+
+NEMESIS 0.6.5.7, Android versionCode 40. Bluetooth Audio test for the US Gen5W head unit. The B5.12 artwork diagnostic and retention limits remain active.
+
+- The upstream [v0.6.5 controller](https://github.com/DVWburner/Gen5WLauncher/blob/e459f586c7cc62f86d8ffbddbbea1b298f148308/app/java/com/gen5w/launcher/media/NowPlayingController.java#L777-L833) requests a profile from BluetoothAdapter. A failed request can leave the flag set. B5.12 retried and dispatched one generic media key, but in a test session on one Sonata all 28 taps went through that fallback and the phone did not respond.
+- Open a package-scoped connection to the Broadcom AVRCP controller in com.android.bluetooth. Use its toggle command regardless of stale widget play state. Send separate SEEK press and release calls through the OEM ModeManager for the arrows. Interface and key references from [Jacob Pantuso's CarMedia](https://github.com/JacobPantuso/ccnc-gen5w/blob/20e6562e48ff404d4b4e8e5183eb9eff05b17207/ccnc-common/java/dev/ccnc/common/CarMedia.java) ([MIT notice](ccnc-gen5w-LICENSE.txt)).
+- For a manual comparison on Bluetooth only, hold a Home arrow to try CHANNEL_UP or CHANNEL_DOWN on device 5. A US Sonata trace recorded CHANNEL_UP on this device. Verify the mapping on the vehicle. No automatic second command follows a successful or uncertain send. Preserve the previous compatibility path when the native interface is unavailable for a short tap.
+- While parked, unplug the projection adapter and play the middle song of a playlist. Test Home pause and resume, next and previous, then compare with the stock player and steering wheel. Logs 1.7 reports bt_oem_toggle, bt_seek_next/prev and bt_wheel_up/down along with play state and title change markers. A dispatch marker alone does not prove that the phone changed state. bluetooth.txt checks the available log buffers for selected OEM calls. Review all files before sharing.
 
 ## B5.12
 

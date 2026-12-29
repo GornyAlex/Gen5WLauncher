@@ -320,7 +320,7 @@ Invoke-Checked $Java @(
 New-Item -ItemType Directory -Force -Path (Join-Path $NemesisStage "icons") | Out-Null
 Copy-Item (Join-Path $Root "app\res\drawable\ic_launcher.png") (Join-Path $NemesisStage "icons\icon.png")
 $NemesisTemplateIn = [System.IO.File]::ReadAllText((Join-Path $Root "nemesis\NEMESIS.data.in"), [System.Text.Encoding]::UTF8)
-$Descriptor = $NemesisTemplateIn.Replace("@PACKAGE_VERSION@", "$Version.6")
+$Descriptor = $NemesisTemplateIn.Replace("@PACKAGE_VERSION@", "$Version.7")
 Write-Utf8Lf (Join-Path $NemesisStage "NEMESIS.data") $Descriptor
 
 Copy-FileNormalizedLf (Join-Path $Root "nemesis\svc\home-switcher.sh") (Join-Path $NemesisSvcDir "home-switcher.sh")
@@ -343,8 +343,8 @@ Write-Utf8Lf (Join-Path $NemesisStickStage "NEMESIS.data") "[nemesis]`nversion=1
 
 $ReadmeIn = [System.IO.File]::ReadAllText((Join-Path $Root "nemesis\README.txt"), [System.Text.Encoding]::UTF8)
 $ReadmeOut = $ReadmeIn.
-    Replace("@NAME@", "Gen5W Launcher RadioArt HEV B5.12").
-    Replace("@VERSION@", "$Version.6").
+    Replace("@NAME@", "Gen5W Launcher RadioArt HEV B5.13").
+    Replace("@VERSION@", "$Version.7").
     Replace("@PACKAGE_ID@", $NemesisPkgId)
 Write-Utf8Lf (Join-Path $NemesisStickStage "README.txt") $ReadmeOut
 
@@ -391,8 +391,8 @@ $InnerMeta = [System.IO.File]::ReadAllText((Join-Path $NemesisStage "NEMESIS.dat
 foreach ($reqLine in @(
     'id=gen5w.launcher',
     'type=application,service',
-    "package-version=$Version.6",
-    'name=Gen5W Launcher RadioArt HEV B5.12',
+    "package-version=$Version.7",
+    'name=Gen5W Launcher RadioArt HEV B5.13',
     'short-desc="Themed Homescreen Replacement"',
     'detailed-desc="Replaces the main homescreen. Download and make custom themes from https://market.ioniqthemes.com"'
 )) {

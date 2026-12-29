@@ -46,7 +46,7 @@ final class NaturePicker {
         body.addView(status);
         body.addView(row);
         AlertDialog.Builder builder=new AlertDialog.Builder(activity)
-            .setTitle("B5.12  •  "+title).setView(body).setNegativeButton("Close",null);
+            .setTitle("B5.13  •  "+title).setView(body).setNegativeButton("Close",null);
         if (canChoose) builder.setNeutralButton("Auto",(d,w)->choose(null)).setPositiveButton("Next",null);
         dialog=builder.show();
         dialog.setOnDismissListener(d->closed=true);

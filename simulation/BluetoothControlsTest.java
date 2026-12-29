@@ -53,16 +53,28 @@ public class BluetoothControlsTest implements BluetoothProfile {
         adapter.deny=true;
         MediaRemoteTest.set(player,"btRetryAt",0L);
         packet(bt,"playstate",1);
+        // A passive tick no longer retries the failed profile. Re-enter BT Audio.
+        packet(MediaSelection.MODE,mode,2);
+        packet(MediaSelection.MODE,mode,54);
+        packet(bt,"playstate",1);
         assert adapter.attempts==2 && !MediaRemoteTest.field(player,"btAvrcpRequested").getBoolean(player);
         adapter.deny=false;
         adapter.accept=true;
         MediaRemoteTest.set(player,"btRetryAt",0L);
+        packet(bt,"playstate",1);
+        // A passive tick no longer retries the failed profile. Re-enter BT Audio.
+        packet(MediaSelection.MODE,mode,2);
+        packet(MediaSelection.MODE,mode,54);
         packet(bt,"playstate",1);
         BluetoothProfile.ServiceListener late=adapter.callback;
         Handler.tick();
         late.onServiceConnected(12,this);
         assert adapter.closed==1 && MediaRemoteTest.field(player,"btAvrcpProxy").get(player)==null;
         MediaRemoteTest.set(player,"btRetryAt",0L);
+        packet(bt,"playstate",1);
+        // A passive tick no longer retries the failed profile. Re-enter BT Audio.
+        packet(MediaSelection.MODE,mode,2);
+        packet(MediaSelection.MODE,mode,54);
         packet(bt,"playstate",1);
         tap("media_play_pause");
         adapter.callback.onServiceConnected(12,this);

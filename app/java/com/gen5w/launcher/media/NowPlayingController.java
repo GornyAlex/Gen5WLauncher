@@ -109,6 +109,7 @@ public final class NowPlayingController {
     private String lastArtworkUri = "";
     private volatile int artworkDecodeSeq = 0;
 
+    private final Gen5wBluetooth btTransport;
     private volatile Object btAvrcpProxy;
     private volatile boolean btAvrcpRequested;
     private volatile int btRequestGeneration;
@@ -276,6 +277,7 @@ public final class NowPlayingController {
 
     public NowPlayingController(Context context) {
         this.appContext = context.getApplicationContext();
+        btTransport = new Gen5wBluetooth(appContext, mainHandler);
         natureArt = new NatureArtwork(appContext);
         radioArtwork = new RadioArtwork(appContext, new RadioArtwork.Output() {
             @Override public void display(Bitmap bitmap, String key, String origin) {
@@ -374,6 +376,7 @@ public final class NowPlayingController {
 
     public void release() {
         released=true;
+        btTransport.close();
         btRequestGeneration++;
         closeBtProxy(btProfileId, btAvrcpProxy);
         btAvrcpProxy=null;
@@ -443,6 +446,7 @@ public final class NowPlayingController {
             LauncherTrace.mark("source_" + next.sourceId);
             if ("nature_sound".equals(currentState.sourceId)) clearNature();
             sourceEpoch++;
+            if ("bt_audio".equals(currentState.sourceId)) btTransport.close();
             RadioAudio.forget();
             radioArtwork.stop();
             resetArtwork();
@@ -452,7 +456,8 @@ public final class NowPlayingController {
 
         if ("bt_audio".equals(next.sourceId)) {
             if (btStateChanged) LauncherTrace.mark(next.playing ? "bt_playing" : "bt_stopped");
-            ensureBtAvrcpProxy();
+            if (newTrack && !sourceChanged) LauncherTrace.mark("bt_track_changed");
+            if (sourceChanged && !btTransport.prepare()) ensureBtAvrcpProxy();
         } else if (remoteSlots.containsKey(next.sourceId)) {
             ensureRemoteSlotBound(remoteSlots.get(next.sourceId));
         }
@@ -869,7 +874,7 @@ public final class NowPlayingController {
         } else if ("bt_audio".equals(src)) {
             int btCmd = isNext ? BT_CMD_NEXT
                     : (isPrev ? BT_CMD_PREV : (currentState.playing ? BT_CMD_PAUSE : BT_CMD_PLAY));
-            dispatchBluetooth(btCmd, svcCmd);
+            dispatchBluetooth(btCmd, svcCmd, false);
             handledByOem = true; // This route owns the single fallback, including both arrows.
         } else if (remoteSlots.containsKey(src)) {
             int mCmd = isNext ? REMOTE_CMD_NEXT : (isPrev ? REMOTE_CMD_PREV : REMOTE_CMD_PLAY_PAUSE);
@@ -1152,18 +1157,38 @@ public final class NowPlayingController {
                 && SystemClock.elapsedRealtime() - sent < 1200L;
     }
 
-    private void dispatchBluetooth(int command, String fallback) {
+    // Consume a Bluetooth-only long click even if the firmware lacks the wheel route.
+    // The short-click route must never run on the same gesture.
+    public boolean dispatchBluetoothWheel(String cmd) {
+        if (released || !"bt_audio".equals(currentState.sourceId)) return false;
+        boolean next = "media_next".equals(cmd);
+        if (!next && !"media_prev".equals(cmd) && !"media_previous".equals(cmd)) return false;
+        dispatchBluetooth(next ? BT_CMD_NEXT : BT_CMD_PREV, null, true);
+        int epoch = sourceEpoch;
+        mainHandler.postDelayed(() -> {
+            if (!released && sourceEpoch == epoch) requestWidgetUpdate();
+        }, 500L);
+        return true;
+    }
+
+    private void dispatchBluetooth(int command, String fallback, boolean wheel) {
         if (released) return;
         LauncherTrace.mark(command == BT_CMD_PLAY ? "bt_play" : command == BT_CMD_PAUSE
                 ? "bt_pause" : command == BT_CMD_NEXT ? "bt_next" : "bt_prev");
         final int epoch = sourceEpoch;
         final long sent = SystemClock.elapsedRealtime();
-        ensureBtAvrcpProxy();
+        boolean direct = btTransport.prepare();
+        if (!direct) ensureBtAvrcpProxy();
         Runnable dispatch = () -> {
             if (!stillBluetooth(epoch, sent)) return;
             try {
                 remoteCmdExecutor.execute(() -> {
                     if (!stillBluetooth(epoch, sent)) return;
+                    boolean toggle = command == BT_CMD_PLAY || command == BT_CMD_PAUSE;
+                    if (btTransport.send(toggle, command == BT_CMD_NEXT, wheel, () -> stillBluetooth(epoch, sent))) return;
+                    if (wheel) return;
+                    if (!stillBluetooth(epoch, sent)) return;
+                    LauncherTrace.mark("bt_compat");
                     Object proxy = btAvrcpProxy;
                     if (proxy != null && sendBtAvrcpCommand(proxy, command)) return;
                     if (!stillBluetooth(epoch, sent)) return;
@@ -1176,7 +1201,7 @@ public final class NowPlayingController {
                 LauncherTrace.mark("bt_key_failed");
             }
         };
-        if (btAvrcpRequested && btAvrcpProxy == null) mainHandler.postDelayed(dispatch, 250L);
+        if (!direct && btAvrcpRequested && btAvrcpProxy == null) mainHandler.postDelayed(dispatch, 250L);
         else dispatch.run();
     }
 

@@ -16,7 +16,7 @@ while [ "$i" -le 99 ]; do
 done
 [ "$i" -le 99 ] || exit 1
 R="$OUT/report.txt"
-echo 'Gen5W media and buttons snapshot 1.6' > "$R" || exit 1
+echo 'Gen5W media and buttons snapshot 1.7' > "$R" || exit 1
 # No head, tail, sed, awk, printf, or busybox required.
 section() {
     echo
@@ -79,13 +79,24 @@ capture() {
     for buf in main system events; do
         ( capture "$buf" ) > "$OUT/$buf.txt" 2>&1 &
     done
+    # Also search the complete available buffers for OEM key and transport calls.
+    # Keep only a narrow tag set. No pairing data or media metadata is requested.
+    (
+        for bufname in system main; do
+            logcat -d -v time -b "$bufname" 'ModeKeyDispatcher:V' 'HkmcInputPolicyService:V' \
+                'BluetoothAvrcpCT:V' 'BTA_BT_PLAYER_MANAGER:V' 'MobisAvrcpControllerService:V' \
+                'AvrcpControllerService:V' 'AndroidRuntime:E' '*:S' 2>/dev/null |
+                grep -ivE 'device[= :]|songName|address|metadata|title|artist|phone|contact|file:|content:|https?:|([[:xdigit:]]{2}:){3}' |
+                filter 'KEYCODE_(SEEK|CHANNEL|MEDIA)|handleKeyForService|sendBTAudioCommand|MOBIS_(PLAY|PAUSE|NEXT|PREV)|sendPassThrough|BluetoothPlayerManager[.]java|onFallbackEvent.*keycode:(85|87|88|166|167|225|226)'
+        done
+    ) > "$OUT/bluetooth.txt" 2>&1 &
     # Read only the launcher's time / uptime / fixed event tokens.
     # Keep these separate from the phone-number filter in the logcat stream.
     trace=/data/data/com.gen5w.launcher/files
     (
         for file in "$trace/home-events.prev" "$trace/home-events.log"; do
             [ -f "$file" ] && [ ! -L "$file" ] || continue
-            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|start_b511|start_b512|aa_art_(missing|bytes|bitmap|uri|retry|failed|ready|bound|no_slot)|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_(request|play|pause|next|prev|playing|stopped|connected|disconnected|no_adapter|bind_failed|bind_timeout|denied|native_ok|rejected|uncertain|unavailable|key_sent|key_failed)|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
+            grep -E '^[0-9]{13} [0-9]{1,14} (start_b510|start_b511|start_b512|start_b513|aa_art_(missing|bytes|bitmap|uri|retry|failed|ready|bound|no_slot)|home_(create|resume|pause|intent|focus|blur|already_visible|pending|request|request_failed)|themes_(create|resume|pause|intent)|projection_home|bt_(oem_(bind|missing|denied|timeout|lost|connected|wait|api_missing|toggle|rejected|error)|seek_(missing|next|prev|error)|wheel_(up|down)|track_changed|wrong_mode|compat|request|play|pause|next|prev|playing|stopped|connected|disconnected|no_adapter|bind_failed|bind_timeout|denied|native_ok|rejected|uncertain|unavailable|key_sent|key_failed)|usb_attach|switcher_(online|offline)|(key_late|main_late|media|switcher)_ms_[0-9]+|(skip|mode|source|detach)_(unknown|off|none|fm|am|radio|sxm|bt_audio|nature_sound|android_auto|carplay|usb_music|disc|carlife|streaming|third_party))$' "$file"
         done
     ) > "$OUT/launcher.txt"
     if [ -s "$OUT/launcher.txt" ]; then
@@ -114,7 +125,7 @@ capture() {
             echo 'Artwork index copy failed'
         fi
     else
-        echo 'No readable B5.12 artwork index'
+        echo 'No readable Android Auto artwork index'
     fi
     # Inspect current input/focus before waiting for logcat on a busy unit.
     if command -v dumpsys >/dev/null 2>&1; then
@@ -192,6 +203,13 @@ capture() {
             *.txt) headers < "$f" ;;
             *.txt.gz) if command -v gzip >/dev/null 2>&1; then gzip -dc "$f" 2>/dev/null | headers; fi ;;
         esac | grep -E '^(Process: [a-zA-Z0-9_.:-]+|PID: [0-9]+|Package: [a-zA-Z0-9_.:-]+( v[0-9]+)?)$'
+    done
+    section 'Bluetooth player crash locations'
+    for f in /data/system/dropbox/system_app_crash@*.txt; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        grep -q '^Process: com[.]daudio[.]av[.]app[.]btaudio[.]ui' "$f" || continue
+        echo "${f##*/}"
+        grep -E '^[[:space:]]*at (com[.]daudio[.]av[.]app[.]btaudio[.]|com[.]broadcom[.]bt[.])[[:alnum:]_.$]+[(][[:alnum:]_.$]+[.]java:[0-9]+[)]$' "$f"
     done
     section 'ANR summaries'
     for f in /data/anr/traces.txt /data/anr/traces.txt.bak /data/anr/traces.txt.1; do
